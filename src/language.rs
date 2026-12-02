@@ -66,10 +66,10 @@ const JAPANESE: Text = Text {
     exit: "終了",
     active: "有効",
     inactive: "無効",
-    startup_error: "kippa を起動または継続できませんでした。",
+    startup_error: "kippaを起動または継続できませんでした。",
     event_registration_error: "電源イベントを登録できませんでした。",
     power_update_error: "電源要求を更新できませんでした。",
-    power_reason: "kippa でユーザーが電源要求を有効にしました。",
+    power_reason: "kippaでユーザーが電源要求を有効にしました。",
 };
 
 const ENGLISH: Text = Text {
