@@ -15,6 +15,8 @@ cargo build --release --locked
 
 Click the monitor icon in the notification area. If the icon is hidden, open the overflow area.
 
+For a prebuilt Windows x64 executable, download and extract the `kippa-windows-x64` artifact from a successful GitHub Actions run. [Windows build](https://github.com/mujuko/kippa/actions/workflows/windows.yml)
+
 ## Usage
 
 1. Open **Settings** and select **Prevent automatic sleep**, **Keep the display on**, or both. Enable both to keep the PC awake with its screen on.

@@ -15,6 +15,8 @@ cargo build --release --locked
 
 通知領域でモニターのアイコンをクリックします。アイコンが見当たらない場合は、隠れているインジケーターを開きます。
 
+ビルド済みの Windows x64 版は、成功した GitHub Actions の実行結果から `kippa-windows-x64` をダウンロードし、展開して使えます。[Windows build](https://github.com/mujuko/kippa/actions/workflows/windows.yml)
+
 ## 使い方
 
 1. **設定** で **自動スリープを防止** と **ディスプレイの自動消灯を防止** を選びます。画面を表示したまま PC を起動し続けるには、両方をオンにします。
