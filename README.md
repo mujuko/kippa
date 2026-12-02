@@ -4,6 +4,10 @@
 
 Windows の通知領域から、自動スリープやディスプレイの自動消灯を一時的に抑制します。
 
+## ダウンロード
+
+Windows x64 用の ZIP をダウンロードして展開し、`kippa.exe` を起動します。[最新版](https://github.com/mujuko/kippa/releases/latest)
+
 ## ビルドと起動
 
 Windows で Rust と MSVC ビルドツールを用意し、リポジトリのルートで実行します。
@@ -34,3 +38,7 @@ cargo build --release --locked
 kippa は通常のユーザー権限で動作し、Windows の電源管理 API `PowerSetRequest` を使います。手動スリープ、手動ロック、組織のロックポリシーは Windows が処理します。Modern Standby 対応 PC のバッテリー駆動時などは、Windows が電源要求を終了する場合があります。[Microsoft Learn](https://learn.microsoft.com/ja-jp/windows/win32/api/winbase/nf-winbase-powersetrequest)
 
 発行中の電源要求は、管理者権限のターミナルで `powercfg /requests` を実行すると確認できます。
+
+## ライセンス
+
+[MIT ライセンス](LICENSE)

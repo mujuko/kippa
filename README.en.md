@@ -4,6 +4,10 @@
 
 kippa is a Windows notification area app that temporarily prevents automatic sleep or display timeout.
 
+## Download
+
+Download and extract the Windows x64 ZIP, then run `kippa.exe`. [Latest release](https://github.com/mujuko/kippa/releases/latest)
+
 ## Build and run
 
 Install Rust and the MSVC build tools on Windows, then run these commands from the repository root.
@@ -34,3 +38,7 @@ The power request ends when the timer expires, when you select **Disable** or **
 kippa runs with standard user privileges and uses the Windows `PowerSetRequest` API. Windows handles manual sleep, manual locking, and organization lock policies. Windows may end some power requests on battery-powered Modern Standby devices. [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest)
 
 To inspect active power requests, run `powercfg /requests` from an administrator terminal.
+
+## License
+
+[MIT License](LICENSE)
