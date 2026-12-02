@@ -3,20 +3,21 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod language;
+#[cfg(windows)]
 mod power;
 
 #[cfg(windows)]
 fn main() {
-    if let Err(error) = app::run() {
-        app::show_error(&format!(
-            "kippa を起動または継続できませんでした。\n{error}"
-        ));
+    let mut language = language::Language::system();
+    if let Err(error) = app::run(&mut language) {
+        app::show_error(&format!("{}\n{error}", language.text().startup_error));
         std::process::exit(1);
     }
 }
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("kippa は Windows 用のアプリです。");
+    eprintln!("kippa requires Windows.");
     std::process::exit(1);
 }

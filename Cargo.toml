@@ -8,6 +8,7 @@ description = "A Windows notification area app for temporary power requests"
 tray-icon = { version = "0.27", default-features = false }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_System_Power",
     "Win32_System_SystemServices",

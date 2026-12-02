@@ -1,0 +1,34 @@
+# kippa
+
+[日本語](README.md)
+
+kippa is a Windows notification area app that temporarily prevents automatic sleep or display timeout.
+
+## Build and run
+
+Install Rust and the MSVC build tools on Windows, then run these commands from the repository root.
+
+```powershell
+cargo build --release --locked
+.\target\release\kippa.exe
+```
+
+Click the monitor icon in the notification area. If the icon is hidden, open the overflow area.
+
+## Usage
+
+1. Open **Settings** and select **Prevent automatic sleep**, **Keep the display on**, or both. Enable both to keep the PC awake with its screen on.
+2. Under **Duration**, select **30 minutes**, **1 hour**, **2 hours**, or **Indefinitely**.
+3. Select **Enable**. The icon turns green and its tooltip shows the selected duration.
+
+kippa starts inactive, with **Prevent automatic sleep** enabled in settings and a 30-minute duration selected. Settings last for the current run. Selecting a duration while active starts a fresh countdown.
+
+kippa uses Japanese when the Windows display language is Japanese and English otherwise. Select **日本語** or **English** under **言語 / Language** to switch for the current run.
+
+The power request ends when the timer expires, when you select **Disable** or **Exit**, or when you uncheck both options.
+
+## Windows power management
+
+kippa runs with standard user privileges and uses the Windows `PowerSetRequest` API. Windows handles manual sleep, manual locking, and organization lock policies. Windows may end some power requests on battery-powered Modern Standby devices. [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest)
+
+To inspect active power requests, run `powercfg /requests` from an administrator terminal.

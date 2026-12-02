@@ -1,3 +1,4 @@
+use crate::language::Language;
 use crate::power::{Options, Request};
 use std::error::Error;
 use std::io;
@@ -29,29 +30,24 @@ const SUBCLASS_ID: usize = 1;
 
 struct Period {
     id: &'static str,
-    label: &'static str,
     duration: Option<Duration>,
 }
 
 const PERIODS: [Period; 4] = [
     Period {
         id: "30m",
-        label: "30分間",
         duration: Some(Duration::from_secs(30 * 60)),
     },
     Period {
         id: "1h",
-        label: "1時間",
         duration: Some(Duration::from_secs(60 * 60)),
     },
     Period {
         id: "2h",
-        label: "2時間",
         duration: Some(Duration::from_secs(2 * 60 * 60)),
     },
     Period {
         id: "unlimited",
-        label: "無期限",
         duration: None,
     },
 ];
@@ -68,52 +64,59 @@ struct App {
     sleep: CheckMenuItem,
     display: CheckMenuItem,
     periods: [CheckMenuItem; PERIODS.len()],
+    period_menu: Submenu,
+    settings: Submenu,
+    japanese: CheckMenuItem,
+    english: CheckMenuItem,
+    exit: MenuItem,
     options: Options,
     period: usize,
+    language: Language,
 }
 
 impl App {
-    fn new() -> Result<Self> {
+    fn new(language: Language) -> Result<Self> {
+        let text = language.text();
         let options = Options {
             sleep: true,
             display: false,
         };
-        let toggle = MenuItem::with_id("toggle", "有効にする", true, None);
-        let sleep =
-            CheckMenuItem::with_id("sleep", "自動スリープを防止", true, options.sleep, None);
-        let display = CheckMenuItem::with_id(
-            "display",
-            "ディスプレイの自動消灯を防止",
-            true,
-            options.display,
-            None,
-        );
-        let periods = PERIODS.map(|period| {
+        let toggle = MenuItem::with_id("toggle", text.enable, true, None);
+        let sleep = CheckMenuItem::with_id("sleep", text.prevent_sleep, true, options.sleep, None);
+        let display =
+            CheckMenuItem::with_id("display", text.keep_display_on, true, options.display, None);
+        let periods = std::array::from_fn(|index| {
             CheckMenuItem::with_id(
-                period.id,
-                period.label,
+                PERIODS[index].id,
+                text.periods[index],
                 true,
-                period.id == PERIODS[0].id,
+                index == 0,
                 None,
             )
         });
-        let period_menu = Submenu::new("有効期間", true);
+        let period_menu = Submenu::new(text.duration, true);
         for period in &periods {
             period_menu.append(period)?;
         }
-        let settings = Submenu::with_items("設定", true, &[&sleep, &display])?;
-        let exit = MenuItem::with_id("exit", "終了", true, None);
+        let settings = Submenu::with_items(text.settings, true, &[&sleep, &display])?;
+        let japanese =
+            CheckMenuItem::with_id("ja", "日本語", true, language == Language::Japanese, None);
+        let english =
+            CheckMenuItem::with_id("en", "English", true, language == Language::English, None);
+        let languages = Submenu::with_items("言語 / Language", true, &[&japanese, &english])?;
+        let exit = MenuItem::with_id("exit", text.exit, true, None);
         let menu = Menu::with_items(&[
             &toggle,
             &PredefinedMenuItem::separator(),
             &period_menu,
             &settings,
+            &languages,
             &PredefinedMenuItem::separator(),
             &exit,
         ])?;
         let tray = TrayIconBuilder::new()
             .with_icon(tray_icon(false)?)
-            .with_tooltip("kippa — 無効")
+            .with_tooltip(language.tooltip(false, 0))
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(true)
             .build()?;
@@ -124,8 +127,14 @@ impl App {
             sleep,
             display,
             periods,
+            period_menu,
+            settings,
+            japanese,
+            english,
+            exit,
             options,
             period: 0,
+            language,
         })
     }
 
@@ -141,6 +150,8 @@ impl App {
                 display: self.display.is_checked(),
                 ..self.options
             })?,
+            "ja" => self.set_language(Language::Japanese)?,
+            "en" => self.set_language(Language::English)?,
             period => {
                 if let Some(index) = PERIODS.iter().position(|choice| choice.id == period) {
                     if let Some(session) = &mut self.session {
@@ -156,7 +167,7 @@ impl App {
     }
 
     fn start(&mut self) -> Result<()> {
-        let request = Request::new(self.options)?;
+        let request = Request::new(self.options, self.language.text().power_reason)?;
         let deadline = new_deadline(self.period);
         arm_timer(self.tray.window_handle(), deadline)?;
         self.session = Some(Session { request, deadline });
@@ -173,9 +184,19 @@ impl App {
             self.stop();
         } else if let Some(session) = &mut self.session {
             // Acquire the new requests before releasing the previous ones.
-            session.request = Request::new(options)?;
+            session.request = Request::new(options, self.language.text().power_reason)?;
         }
         self.options = options;
+        Ok(())
+    }
+
+    fn set_language(&mut self, language: Language) -> io::Result<()> {
+        if language != self.language {
+            if let Some(session) = &mut self.session {
+                session.request = Request::new(self.options, language.text().power_reason)?;
+            }
+            self.language = language;
+        }
         Ok(())
     }
 
@@ -200,41 +221,51 @@ impl App {
         Ok(())
     }
 
-    fn refresh_menu(&self) -> Result<()> {
-        let active = self.session.is_some();
-        self.toggle.set_text(if active {
-            "無効にする"
+    fn refresh_menu_labels(&self) {
+        let text = self.language.text();
+        self.toggle.set_text(if self.session.is_some() {
+            text.disable
         } else {
-            "有効にする"
+            text.enable
         });
+        self.sleep.set_text(text.prevent_sleep);
+        self.display.set_text(text.keep_display_on);
+        self.period_menu.set_text(text.duration);
+        self.settings.set_text(text.settings);
+        self.exit.set_text(text.exit);
         self.toggle.set_enabled(self.options.any());
         self.sleep.set_checked(self.options.sleep);
         self.display.set_checked(self.options.display);
         for (index, item) in self.periods.iter().enumerate() {
+            item.set_text(text.periods[index]);
             item.set_checked(index == self.period);
         }
-        let tooltip = if active {
-            format!("kippa — 有効（{}）", PERIODS[self.period].label)
-        } else {
-            "kippa — 無効".to_owned()
-        };
+        self.japanese
+            .set_checked(self.language == Language::Japanese);
+        self.english.set_checked(self.language == Language::English);
+    }
+
+    fn refresh_menu(&self) -> Result<()> {
+        self.refresh_menu_labels();
+        let active = self.session.is_some();
+        let tooltip = self.language.tooltip(active, self.period);
         self.tray.set_tooltip(Some(tooltip))?;
         self.tray.set_icon(Some(tray_icon(active)?))?;
         Ok(())
     }
 }
 
-pub fn run() -> Result<()> {
+pub fn run(language: &mut Language) -> Result<()> {
     let Some(_instance) = single_instance()? else {
         return Ok(());
     };
     // The native menu handles clicks. Discard the unused pointer events.
     TrayIconEvent::set_event_handler(Some(|_| {}));
-    let mut app = App::new()?;
+    let mut app = App::new(*language)?;
     if unsafe { SetWindowSubclass(app.tray.window_handle(), Some(tray_window), SUBCLASS_ID, 0) }
         == 0
     {
-        return Err("電源イベントを登録できませんでした。".into());
+        return Err(language.text().event_registration_error.into());
     }
     let ui_thread = unsafe { GetCurrentThreadId() };
     let (send, receive) = mpsc::channel::<MenuEvent>();
@@ -283,9 +314,13 @@ pub fn run() -> Result<()> {
         if result.is_err() {
             app.stop();
         }
+        *language = app.language;
         app.refresh_menu()?;
         if let Err(error) = result {
-            show_error(&format!("電源要求を更新できませんでした。\n{error}"));
+            show_error(&format!(
+                "{}\n{error}",
+                app.language.text().power_update_error
+            ));
         }
     }
     app.stop();
@@ -399,8 +434,42 @@ mod tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
 
     #[test]
+    fn changing_language_translates_the_menu_and_preserves_the_active_period() -> Result<()> {
+        let mut app = App::new(Language::Japanese)?;
+        assert_eq!(app.toggle.text(), "有効にする");
+        app.handle_menu("2h")?;
+        app.handle_menu("toggle")?;
+        let deadline = app.session.as_ref().unwrap().deadline;
+
+        app.handle_menu("en")?;
+        app.refresh_menu_labels();
+        assert_eq!(app.toggle.text(), "Disable");
+        assert_eq!(app.period_menu.text(), "Duration");
+        assert_eq!(app.periods[2].text(), "2 hours");
+        assert!(app.periods[2].is_checked());
+        assert!(app.english.is_checked());
+        assert!(!app.japanese.is_checked());
+        assert_eq!(
+            app.language.tooltip(true, app.period),
+            "kippa — Active (2 hours)"
+        );
+        assert_eq!(app.session.as_ref().unwrap().deadline, deadline);
+
+        app.handle_menu("ja")?;
+        app.refresh_menu_labels();
+        assert_eq!(app.toggle.text(), "無効にする");
+        assert_eq!(
+            app.language.tooltip(true, app.period),
+            "kippa — 有効（2時間）"
+        );
+        assert!(app.japanese.is_checked());
+        assert_eq!(app.session.as_ref().unwrap().deadline, deadline);
+        Ok(())
+    }
+
+    #[test]
     fn native_timer_ends_the_session_after_changing_its_period() -> Result<()> {
-        let mut app = App::new()?;
+        let mut app = App::new(Language::Japanese)?;
         assert!(app.session.is_none());
         app.handle_menu("toggle")?;
         assert!(app.session.as_ref().unwrap().deadline.is_some());

@@ -28,11 +28,8 @@ pub struct Request {
 }
 
 impl Request {
-    pub fn new(options: Options) -> io::Result<Self> {
-        let mut reason = "kippa でユーザーが電源要求を有効にしました。"
-            .encode_utf16()
-            .chain([0])
-            .collect::<Vec<_>>();
+    pub fn new(options: Options, reason: &str) -> io::Result<Self> {
+        let mut reason = reason.encode_utf16().chain([0]).collect::<Vec<_>>();
         let context = REASON_CONTEXT {
             Version: POWER_REQUEST_CONTEXT_VERSION,
             Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
