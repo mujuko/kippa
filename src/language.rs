@@ -43,6 +43,7 @@ pub struct Text {
     pub disable: &'static str,
     pub prevent_sleep: &'static str,
     pub keep_display_on: &'static str,
+    pub start_at_login: &'static str,
     pub duration: &'static str,
     pub periods: [&'static str; 4],
     pub settings: &'static str,
@@ -52,6 +53,8 @@ pub struct Text {
     pub startup_error: &'static str,
     pub event_registration_error: &'static str,
     pub power_update_error: &'static str,
+    pub startup_update_error: &'static str,
+    pub settings_save_error: &'static str,
     pub power_reason: &'static str,
 }
 
@@ -60,6 +63,7 @@ const JAPANESE: Text = Text {
     disable: "無効にする",
     prevent_sleep: "自動スリープを防止",
     keep_display_on: "ディスプレイの自動消灯を防止",
+    start_at_login: "ログイン時に自動起動",
     duration: "有効期間",
     periods: ["30分間", "1時間", "2時間", "無期限"],
     settings: "設定",
@@ -69,6 +73,8 @@ const JAPANESE: Text = Text {
     startup_error: "kippaを起動または継続できませんでした。",
     event_registration_error: "電源イベントを登録できませんでした。",
     power_update_error: "電源要求を更新できませんでした。",
+    startup_update_error: "ログイン時の自動起動設定を変更できませんでした。",
+    settings_save_error: "設定を保存できませんでした。",
     power_reason: "kippaでユーザーが電源要求を有効にしました。",
 };
 
@@ -77,6 +83,7 @@ const ENGLISH: Text = Text {
     disable: "Disable",
     prevent_sleep: "Prevent automatic sleep",
     keep_display_on: "Keep the display on",
+    start_at_login: "Start at login",
     duration: "Duration",
     periods: ["30 minutes", "1 hour", "2 hours", "Indefinitely"],
     settings: "Settings",
@@ -86,5 +93,7 @@ const ENGLISH: Text = Text {
     startup_error: "kippa could not start or continue running.",
     event_registration_error: "Could not register for power events.",
     power_update_error: "Could not update the power request.",
+    startup_update_error: "Could not change the start-at-login setting.",
+    settings_save_error: "Could not save settings.",
     power_reason: "The user enabled a power request in kippa.",
 };

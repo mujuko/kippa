@@ -6,6 +6,10 @@ mod app;
 mod language;
 #[cfg(windows)]
 mod power;
+#[cfg(windows)]
+mod settings;
+#[cfg(windows)]
+mod startup;
 
 #[cfg(windows)]
 fn main() {

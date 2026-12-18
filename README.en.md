@@ -25,13 +25,17 @@ For a prebuilt Windows x64 executable, download and extract the `kippa-windows-x
 
 1. Open **Settings** and select **Prevent automatic sleep**, **Keep the display on**, or both. Enable both to keep the PC awake with its screen on.
 2. Under **Duration**, select **30 minutes**, **1 hour**, **2 hours**, or **Indefinitely**.
-3. Select **Enable**. The icon turns green and its tooltip shows the selected duration.
+3. Select **Enable** or **Disable** to control the power request. When active, the icon turns green and its tooltip shows the selected duration.
 
-kippa starts inactive, with **Prevent automatic sleep** enabled in settings and a 30-minute duration selected. Settings last for the current run. Selecting a duration while active starts a fresh countdown.
+On first launch, both power requests are active indefinitely. On later launches, kippa restores the previous activation state, options, duration, and display language. Timed sessions retain their original end time and start inactive once that time has passed. Selecting a duration while active starts a fresh countdown.
 
-kippa uses Japanese when the Windows display language is Japanese and English otherwise. Select **日本語** or **English** under **言語 / Language** to switch for the current run.
+kippa initially uses Japanese when the Windows display language is Japanese and English otherwise. Select **日本語** or **English** under **言語 / Language** to change it.
 
 The power request ends when the timer expires, when you select **Disable** or **Exit**, or when you uncheck both options.
+
+### Start at login
+
+Enable **Settings → Start at login** to launch kippa in the notification area with your saved settings when you log in to Windows. Start at login is off by default and can be set independently of power requests. If you move `kippa.exe` after enabling it, run kippa from its new location and turn **Start at login** off and back on.
 
 ## Windows power management
 
