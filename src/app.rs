@@ -27,7 +27,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const MENU_EVENT: u32 = WM_APP;
 const SESSION_TIMER: u32 = WM_APP + 1;
-const STOP_SESSION: u32 = WM_APP + 2;
+const POWER_EVENT: u32 = WM_APP + 2;
 const REFRESH_TRAY: u32 = WM_APP + 3;
 const TIMER_ID: usize = 0x4B49;
 const SUBCLASS_ID: usize = 1;
@@ -215,9 +215,26 @@ impl App {
     }
 
     fn stop(&mut self) {
-        self.session = None;
+        self.release_session();
         self.settings.activation = Activation::Disabled;
+    }
+
+    fn release_session(&mut self) {
+        self.session = None;
         unsafe { KillTimer(self.tray.window_handle(), TIMER_ID) };
+    }
+
+    fn on_power_event(&mut self, event: u32) -> io::Result<()> {
+        match event {
+            PBT_APMSUSPEND => self.release_session(),
+            PBT_APMRESUMEAUTOMATIC => {
+                // Windows may have terminated the old power requests during sleep.
+                self.release_session();
+                self.restore()?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn set_options(&mut self, options: Options) -> Result<()> {
@@ -372,10 +389,10 @@ pub fn run(language: &mut Language) -> Result<()> {
             SESSION_TIMER if msg.hwnd.is_null() => {
                 (app.on_timer().map_err(Into::into), text.power_update_error)
             }
-            STOP_SESSION if msg.hwnd.is_null() => {
-                app.stop();
-                (Ok(()), text.power_update_error)
-            }
+            POWER_EVENT if msg.hwnd.is_null() => (
+                app.on_power_event(msg.wParam as u32).map_err(Into::into),
+                text.power_update_error,
+            ),
             REFRESH_TRAY if msg.hwnd.is_null() => {
                 app.refresh_menu()?;
                 continue;
@@ -449,7 +466,7 @@ unsafe extern "system" fn tray_window(
 ) -> LRESULT {
     match message {
         WM_POWERBROADCAST if matches!(wparam as u32, PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC) => unsafe {
-            PostThreadMessageW(GetCurrentThreadId(), STOP_SESSION, 0, 0);
+            PostThreadMessageW(GetCurrentThreadId(), POWER_EVENT, wparam, 0);
             EndMenu();
         },
         WM_ENDSESSION if wparam != 0 => unsafe {
@@ -515,7 +532,7 @@ fn report_error(message: &str, error: impl std::fmt::Display) {
 mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW, SendMessageW};
 
     #[test]
     fn changing_language_translates_the_menu_and_preserves_the_active_period() -> Result<()> {
@@ -631,6 +648,80 @@ mod tests {
             expires_at: Some(UNIX_EPOCH),
         };
         app.restore()?;
+        assert!(app.session.is_none());
+        assert!(app.settings.activation == Activation::Disabled);
+        Ok(())
+    }
+
+    #[test]
+    fn power_events_restore_only_active_unexpired_sessions() -> Result<()> {
+        let mut app = App::new(Settings::default(), Language::Japanese, false)?;
+        app.restore()?;
+
+        let hwnd = app.tray.window_handle();
+        let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        assert_ne!(taskbar_created, 0);
+        assert_ne!(
+            unsafe {
+                SetWindowSubclass(
+                    hwnd,
+                    Some(tray_window),
+                    SUBCLASS_ID,
+                    taskbar_created as usize,
+                )
+            },
+            0
+        );
+        let send_power_event = |app: &mut App, event: u32| -> io::Result<()> {
+            unsafe { SendMessageW(hwnd, WM_POWERBROADCAST, event as usize, 0) };
+            let mut message = MSG::default();
+            assert_ne!(
+                unsafe {
+                    PeekMessageW(
+                        &mut message,
+                        null_mut(),
+                        POWER_EVENT,
+                        POWER_EVENT,
+                        PM_REMOVE,
+                    )
+                },
+                0
+            );
+            assert!(message.hwnd.is_null());
+            assert_eq!(message.wParam, event as usize);
+            app.on_power_event(message.wParam as u32)
+        };
+
+        send_power_event(&mut app, PBT_APMSUSPEND)?;
+        assert!(app.session.is_none());
+        assert!(app.settings.activation == Activation::Enabled { expires_at: None });
+        send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
+        assert!(app.session.as_ref().unwrap().deadline.is_none());
+
+        app.handle_menu("30m")?;
+        let expires_at = SystemTime::now() + Duration::from_secs(30);
+        app.start(Some(expires_at))?;
+        send_power_event(&mut app, PBT_APMSUSPEND)?;
+        send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
+        let deadline = app.session.as_ref().unwrap().deadline.unwrap();
+        assert!(deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(30));
+        assert!(
+            app.settings.activation
+                == Activation::Enabled {
+                    expires_at: Some(expires_at)
+                }
+        );
+
+        send_power_event(&mut app, PBT_APMSUSPEND)?;
+        app.settings.activation = Activation::Enabled {
+            expires_at: Some(UNIX_EPOCH),
+        };
+        send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
+        assert!(app.session.is_none());
+        assert!(app.settings.activation == Activation::Disabled);
+
+        send_power_event(&mut app, PBT_APMSUSPEND)?;
+        send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
         assert!(app.session.is_none());
         assert!(app.settings.activation == Activation::Disabled);
         Ok(())

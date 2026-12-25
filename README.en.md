@@ -33,6 +33,8 @@ kippa initially uses Japanese when the Windows display language is Japanese and 
 
 The power request ends when the timer expires, when you select **Disable** or **Exit**, or when you uncheck both options.
 
+When Windows wakes from sleep or hibernation, kippa resumes active, unexpired power requests.
+
 ### Start at login
 
 Enable **Settings → Start at login** to launch kippa in the notification area with your saved settings when you log in to Windows. Start at login is off by default and can be set independently of power requests. If you move `kippa.exe` after enabling it, run kippa from its new location and turn **Start at login** off and back on.
