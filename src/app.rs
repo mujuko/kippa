@@ -48,6 +48,7 @@ enum MenuCommand {
     SetStartup,
     SetPeriod(Period),
     SetLanguage(Language),
+    ReplaceSavedSettings,
     Exit,
 }
 
@@ -72,15 +73,26 @@ struct App {
     settings_menu: Submenu,
     japanese: CheckMenuItem,
     english: CheckMenuItem,
+    replace_saved_settings: Option<MenuItem>,
     exit: MenuItem,
     menu_commands: HashMap<MenuId, MenuCommand>,
     settings: Settings,
-    startup_registered: bool,
+    saved_settings: Option<Settings>,
+    startup_registered: Option<bool>,
     language: Language,
 }
 
 impl App {
-    fn new(settings: Settings, language: Language, startup_registered: bool) -> Result<Self> {
+    fn new(
+        saved_settings: Option<Settings>,
+        system_language: Language,
+        startup_registered: Option<bool>,
+    ) -> Result<Self> {
+        let settings = saved_settings.unwrap_or_else(|| Settings {
+            activation: Activation::Disabled,
+            ..Settings::default()
+        });
+        let language = settings.language.unwrap_or(system_language);
         let text = language.text();
         let mut menu_commands = HashMap::new();
         let toggle = bind_command(
@@ -100,7 +112,12 @@ impl App {
         );
         let startup = bind_command(
             &mut menu_commands,
-            CheckMenuItem::new(text.start_at_login, true, startup_registered, None),
+            CheckMenuItem::new(
+                text.start_at_login,
+                startup_registered.is_some(),
+                startup_registered.unwrap_or(false),
+                None,
+            ),
             MenuCommand::SetStartup,
         );
         let periods = Period::ALL.map(|period| {
@@ -121,6 +138,17 @@ impl App {
         }
         let settings_menu =
             Submenu::with_items(text.settings, true, &[&sleep, &display, &startup])?;
+        let replace_saved_settings = if saved_settings.is_none() {
+            let item = bind_command(
+                &mut menu_commands,
+                MenuItem::new(text.replace_saved_settings, true, None),
+                MenuCommand::ReplaceSavedSettings,
+            );
+            settings_menu.append(&item)?;
+            Some(item)
+        } else {
+            None
+        };
         let japanese = bind_command(
             &mut menu_commands,
             CheckMenuItem::new("日本語", true, language == Language::Japanese, None),
@@ -163,8 +191,10 @@ impl App {
             period_menu,
             settings_menu,
             settings,
+            saved_settings,
             japanese,
             english,
+            replace_saved_settings,
             exit,
             menu_commands,
             startup_registered,
@@ -195,13 +225,15 @@ impl App {
                 display: self.display.is_checked(),
                 ..self.settings.options
             })?,
-            MenuCommand::SetStartup => {
+            MenuCommand::SetStartup if self.startup_registered.is_some() => {
                 let enabled = self.startup.is_checked();
                 startup::set_enabled(enabled)?;
-                self.startup_registered = enabled;
+                self.startup_registered = Some(enabled);
             }
+            MenuCommand::SetStartup => {}
             MenuCommand::SetLanguage(language) => self.set_language(language)?,
             MenuCommand::SetPeriod(period) => self.set_period(period)?,
+            MenuCommand::ReplaceSavedSettings => self.persist_settings(true, Settings::save)?,
             MenuCommand::Exit => unsafe { PostQuitMessage(0) },
         }
         Ok(())
@@ -310,6 +342,30 @@ impl App {
         false
     }
 
+    fn persist_settings(
+        &mut self,
+        replace_unreadable: bool,
+        write: impl FnOnce(Settings) -> io::Result<()>,
+    ) -> io::Result<()> {
+        match self.saved_settings {
+            Some(saved) if saved == self.settings => return Ok(()),
+            None if !replace_unreadable => return Ok(()),
+            _ => {}
+        }
+        write(self.settings)?;
+        self.saved_settings = Some(self.settings);
+        if let Some(item) = &self.replace_saved_settings {
+            item.set_enabled(false);
+        }
+        Ok(())
+    }
+
+    fn save_changed_settings(&mut self) {
+        if let Err(error) = self.persist_settings(false, Settings::save) {
+            report_error(self.language.text().settings_save_error, error);
+        }
+    }
+
     fn on_timer(&mut self) -> io::Result<()> {
         self.expire_if_due();
         if let Some(deadline) = self.session.as_ref().and_then(|session| session.deadline) {
@@ -338,7 +394,11 @@ impl App {
         self.toggle.set_enabled(self.settings.options.any());
         self.sleep.set_checked(self.settings.options.sleep);
         self.display.set_checked(self.settings.options.display);
-        self.startup.set_checked(self.startup_registered);
+        self.startup
+            .set_checked(self.startup_registered.unwrap_or(false));
+        if let Some(item) = &self.replace_saved_settings {
+            item.set_text(text.replace_saved_settings);
+        }
         for (period, item) in Period::ALL.into_iter().zip(&self.periods) {
             item.set_text(text.period_label(period));
             item.set_checked(period == self.settings.period);
@@ -365,9 +425,20 @@ pub fn run(language: &mut Language) -> Result<()> {
     };
     // The native menu handles clicks. Discard the unused pointer events.
     TrayIconEvent::set_event_handler(Some(|_| {}));
-    let mut saved_settings = Settings::load()?;
-    *language = saved_settings.language.unwrap_or(*language);
-    let mut app = App::new(saved_settings, *language, startup::registered()?)?;
+    let loaded_settings = Settings::load();
+    let registered = startup::registered();
+    let mut app = App::new(
+        loaded_settings.as_ref().ok().copied(),
+        *language,
+        registered.as_ref().ok().copied(),
+    )?;
+    *language = app.language;
+    if let Err(error) = loaded_settings {
+        report_error(app.language.text().settings_load_error, error);
+    }
+    if let Err(error) = registered {
+        report_error(app.language.text().startup_query_error, error);
+    }
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     if taskbar_created == 0
         || unsafe {
@@ -393,7 +464,7 @@ pub fn run(language: &mut Language) -> Result<()> {
         // Keep the user's activation preference so the next launch can retry.
         report_error(app.language.text().power_update_error, error);
     }
-    save_settings(app.settings, &mut saved_settings, app.language);
+    app.save_changed_settings();
     app.refresh_menu()?;
 
     loop {
@@ -413,10 +484,10 @@ pub fn run(language: &mut Language) -> Result<()> {
                     debug_assert!(false, "unbound tray menu item: {:?}", event.id());
                     continue;
                 };
-                let error_message = if matches!(command, MenuCommand::SetStartup) {
-                    text.startup_update_error
-                } else {
-                    text.power_update_error
+                let error_message = match command {
+                    MenuCommand::SetStartup => text.startup_update_error,
+                    MenuCommand::ReplaceSavedSettings => text.settings_save_error,
+                    _ => text.power_update_error,
                 };
                 (app.handle_menu(command), error_message)
             }
@@ -439,7 +510,7 @@ pub fn run(language: &mut Language) -> Result<()> {
                 continue;
             }
         };
-        save_settings(app.settings, &mut saved_settings, app.language);
+        app.save_changed_settings();
         *language = app.language;
         app.refresh_menu()?;
         if let Err(error) = result {
@@ -447,15 +518,6 @@ pub fn run(language: &mut Language) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn save_settings(settings: Settings, saved: &mut Settings, language: Language) {
-    if settings != *saved {
-        match settings.save() {
-            Ok(()) => *saved = settings,
-            Err(error) => report_error(language.text().settings_save_error, error),
-        }
-    }
 }
 
 fn single_instance() -> io::Result<Option<OwnedHandle>> {
@@ -580,7 +642,7 @@ mod tests {
             activation: Activation::Disabled,
             ..Settings::default()
         };
-        let mut app = App::new(settings, Language::Japanese, false)?;
+        let mut app = App::new(Some(settings), Language::Japanese, Some(false))?;
         assert_eq!(app.toggle.text(), "有効にする");
         app.handle_menu(SetPeriod(Period::TwoHours))?;
         app.handle_menu(Toggle)?;
@@ -627,7 +689,7 @@ mod tests {
             },
             ..Settings::default()
         };
-        let mut app = App::new(settings, Language::Japanese, false)?;
+        let mut app = App::new(Some(settings), Language::Japanese, Some(false))?;
         assert!(app.session.is_none());
         app.handle_menu(Toggle)?;
         assert!(app.session.as_ref().unwrap().deadline.is_some());
@@ -668,7 +730,7 @@ mod tests {
 
     #[test]
     fn startup_activates_defaults_and_restores_only_unexpired_sessions() -> Result<()> {
-        let mut app = App::new(Settings::default(), Language::Japanese, false)?;
+        let mut app = App::new(Some(Settings::default()), Language::Japanese, Some(false))?;
         app.restore()?;
         assert!(app.settings.options.sleep && app.settings.options.display);
         assert!(app.session.as_ref().unwrap().deadline.is_none());
@@ -698,8 +760,44 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_settings_start_inactive_and_require_explicit_replacement() -> Result<()> {
+        let mut app = App::new(None, Language::English, Some(false))?;
+        app.restore()?;
+        assert!(app.session.is_none());
+        assert!(app.settings.activation == Activation::Disabled);
+
+        app.handle_menu(SetPeriod(Period::OneHour))?;
+        app.persist_settings(false, |_| panic!("unreadable settings must be preserved"))?;
+        let write_error =
+            app.persist_settings(true, |_| Err(io::ErrorKind::PermissionDenied.into()));
+        assert!(write_error.is_err());
+        assert!(app.saved_settings.is_none());
+        assert!(app.replace_saved_settings.as_ref().unwrap().is_enabled());
+
+        let mut written = None;
+        app.persist_settings(true, |settings| {
+            written = Some(settings);
+            Ok(())
+        })?;
+        assert!(written == Some(app.settings));
+        assert!(app.saved_settings == written);
+        assert!(!app.replace_saved_settings.as_ref().unwrap().is_enabled());
+        Ok(())
+    }
+
+    #[test]
+    fn unavailable_login_registration_only_disables_the_startup_item() -> Result<()> {
+        let mut app = App::new(Some(Settings::default()), Language::English, None)?;
+        app.restore()?;
+        assert!(app.session.is_some());
+        assert!(!app.startup.is_enabled());
+        assert!(app.replace_saved_settings.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn changing_period_preserves_valid_activation_when_the_session_is_unavailable() -> Result<()> {
-        let mut app = App::new(Settings::default(), Language::Japanese, false)?;
+        let mut app = App::new(Some(Settings::default()), Language::Japanese, Some(false))?;
         // A failed restoration can leave the saved activation enabled without a session.
         assert!(app.session.is_none());
 
@@ -724,7 +822,7 @@ mod tests {
 
     #[test]
     fn power_events_restore_only_active_unexpired_sessions() -> Result<()> {
-        let mut app = App::new(Settings::default(), Language::Japanese, false)?;
+        let mut app = App::new(Some(Settings::default()), Language::Japanese, Some(false))?;
         app.restore()?;
 
         let hwnd = app.tray.window_handle();

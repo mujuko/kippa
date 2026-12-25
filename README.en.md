@@ -31,6 +31,8 @@ On first launch, both power requests are active indefinitely. On later launches,
 
 kippa initially uses Japanese when the Windows display language is Japanese and English otherwise. Select **日本語** or **English** under **言語 / Language** to change it.
 
+If kippa cannot read the saved settings, it starts inactive. To save your current preferences in their place, select **Settings → Replace saved settings**.
+
 The power request ends when the timer expires, when you select **Disable** or **Exit**, or when you uncheck both options.
 
 After Windows wakes from sleep or hibernation and detects user activity, kippa resumes active, unexpired power requests.
