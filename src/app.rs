@@ -705,9 +705,10 @@ mod tests {
         assert!(app.session.is_some());
 
         app.handle_menu(SetPeriod(Period::OneHour))?;
-        let deadline = Instant::now() + Duration::from_millis(30);
-        app.session.as_mut().unwrap().deadline = Some(deadline);
-        arm_timer(app.tray.window_handle(), Some(deadline))?;
+        assert!(app.settings.period == Period::OneHour);
+        assert!(app.session.as_ref().unwrap().deadline.is_some());
+        app.start(Some(SystemTime::now() + Duration::from_millis(250)))?;
+        assert!(app.session.is_some());
 
         let limit = Instant::now() + Duration::from_secs(3);
         while app.session.is_some() && Instant::now() < limit {
