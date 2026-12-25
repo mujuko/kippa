@@ -124,18 +124,22 @@ impl Settings {
             Some(Language::Japanese) => 1,
             Some(Language::English) => 2,
         };
-        let (activation, expires_at) = match self.activation {
-            Activation::Disabled => (0, 0),
-            Activation::Enabled { expires_at: None } => (1, 0),
-            Activation::Enabled {
-                expires_at: Some(expires_at),
-            } => {
+        let (activation, expires_at) = match (self.activation, self.period.duration()) {
+            (Activation::Disabled, _) => (0, 0),
+            (Activation::Enabled { expires_at: None }, None) => (1, 0),
+            (
+                Activation::Enabled {
+                    expires_at: Some(expires_at),
+                },
+                Some(_),
+            ) => {
                 let millis = expires_at
                     .duration_since(UNIX_EPOCH)
                     .map_err(io::Error::other)?
                     .as_millis();
                 (2, u64::try_from(millis).map_err(io::Error::other)?)
             }
+            _ => return Err(invalid_settings()),
         };
         let mut bytes = [0; SETTINGS_BYTES];
         bytes[..6].copy_from_slice(&[

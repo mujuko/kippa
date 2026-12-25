@@ -166,16 +166,7 @@ impl App {
                     .into_iter()
                     .find(|period| period.id() == command)
                 {
-                    if let Some(session) = &mut self.session {
-                        let duration = period.duration();
-                        let deadline = duration.map(|duration| Instant::now() + duration);
-                        arm_timer(self.tray.window_handle(), deadline)?;
-                        session.deadline = deadline;
-                        self.settings.activation = Activation::Enabled {
-                            expires_at: duration.map(|duration| SystemTime::now() + duration),
-                        };
-                    }
-                    self.settings.period = period;
+                    self.set_period(period)?;
                 }
             }
         }
@@ -234,6 +225,22 @@ impl App {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn set_period(&mut self, period: Period) -> io::Result<()> {
+        if let Activation::Enabled { .. } = self.settings.activation {
+            let duration = period.duration();
+            if let Some(session) = &mut self.session {
+                let deadline = duration.map(|duration| Instant::now() + duration);
+                arm_timer(self.tray.window_handle(), deadline)?;
+                session.deadline = deadline;
+            }
+            self.settings.activation = Activation::Enabled {
+                expires_at: duration.map(|duration| SystemTime::now() + duration),
+            };
+        }
+        self.settings.period = period;
         Ok(())
     }
 
@@ -650,6 +657,31 @@ mod tests {
         app.restore()?;
         assert!(app.session.is_none());
         assert!(app.settings.activation == Activation::Disabled);
+        Ok(())
+    }
+
+    #[test]
+    fn changing_period_preserves_valid_activation_when_the_session_is_unavailable() -> Result<()> {
+        let mut app = App::new(Settings::default(), Language::Japanese, false)?;
+        // A failed restoration can leave the saved activation enabled without a session.
+        assert!(app.session.is_none());
+
+        let before = SystemTime::now();
+        app.handle_menu("30m")?;
+        assert!(app.settings.period == Period::HalfHour);
+        let Activation::Enabled {
+            expires_at: Some(expires_at),
+        } = app.settings.activation
+        else {
+            panic!("a pending timed activation must have an expiration");
+        };
+        assert!(expires_at >= before + Duration::from_secs(30 * 60));
+        assert!(expires_at <= SystemTime::now() + Duration::from_secs(30 * 60));
+
+        app.handle_menu("unlimited")?;
+        assert!(app.settings.period == Period::Unlimited);
+        assert!(app.settings.activation == Activation::Enabled { expires_at: None });
+        assert!(app.session.is_none());
         Ok(())
     }
 
