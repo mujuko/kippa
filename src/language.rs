@@ -1,3 +1,4 @@
+use crate::settings::Period;
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::System::SystemServices::LANG_JAPANESE;
 
@@ -25,12 +26,12 @@ impl Language {
         }
     }
 
-    pub fn tooltip(self, active: bool, period: usize) -> String {
+    pub fn tooltip(self, active: bool, period: Period) -> String {
         let text = self.text();
         if !active {
             return format!("kippa — {}", text.inactive);
         }
-        let period = text.periods[period];
+        let period = text.period_label(period);
         match self {
             Self::Japanese => format!("kippa — {}（{period}）", text.active),
             Self::English => format!("kippa — {} ({period})", text.active),
@@ -45,7 +46,10 @@ pub struct Text {
     pub keep_display_on: &'static str,
     pub start_at_login: &'static str,
     pub duration: &'static str,
-    pub periods: [&'static str; 4],
+    half_hour: &'static str,
+    one_hour: &'static str,
+    two_hours: &'static str,
+    unlimited: &'static str,
     pub settings: &'static str,
     pub exit: &'static str,
     pub active: &'static str,
@@ -58,6 +62,17 @@ pub struct Text {
     pub power_reason: &'static str,
 }
 
+impl Text {
+    pub fn period_label(&self, period: Period) -> &'static str {
+        match period {
+            Period::HalfHour => self.half_hour,
+            Period::OneHour => self.one_hour,
+            Period::TwoHours => self.two_hours,
+            Period::Unlimited => self.unlimited,
+        }
+    }
+}
+
 const JAPANESE: Text = Text {
     enable: "有効にする",
     disable: "無効にする",
@@ -65,7 +80,10 @@ const JAPANESE: Text = Text {
     keep_display_on: "ディスプレイの自動消灯を防止",
     start_at_login: "ログイン時に自動起動",
     duration: "有効期間",
-    periods: ["30分間", "1時間", "2時間", "無期限"],
+    half_hour: "30分間",
+    one_hour: "1時間",
+    two_hours: "2時間",
+    unlimited: "無期限",
     settings: "設定",
     exit: "終了",
     active: "有効",
@@ -85,7 +103,10 @@ const ENGLISH: Text = Text {
     keep_display_on: "Keep the display on",
     start_at_login: "Start at login",
     duration: "Duration",
-    periods: ["30 minutes", "1 hour", "2 hours", "Indefinitely"],
+    half_hour: "30 minutes",
+    one_hour: "1 hour",
+    two_hours: "2 hours",
+    unlimited: "Indefinitely",
     settings: "Settings",
     exit: "Exit",
     active: "Active",

@@ -16,11 +16,13 @@ const FORMAT_VERSION: u8 = 1;
 const SETTINGS_BYTES: usize = 14;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Period {
-    HalfHour,
-    OneHour,
-    TwoHours,
-    Unlimited,
+    // Settings format v1 uses these codes independently of the menu order.
+    HalfHour = 0,
+    OneHour = 1,
+    TwoHours = 2,
+    Unlimited = 3,
 }
 
 impl Period {
@@ -32,11 +34,22 @@ impl Period {
     ];
 
     pub fn id(self) -> &'static str {
-        ["30m", "1h", "2h", "unlimited"][self.index()]
+        match self {
+            Self::HalfHour => "30m",
+            Self::OneHour => "1h",
+            Self::TwoHours => "2h",
+            Self::Unlimited => "unlimited",
+        }
     }
 
-    pub fn index(self) -> usize {
-        self as usize
+    fn from_settings_code(code: u8) -> io::Result<Self> {
+        match code {
+            0 => Ok(Self::HalfHour),
+            1 => Ok(Self::OneHour),
+            2 => Ok(Self::TwoHours),
+            3 => Ok(Self::Unlimited),
+            _ => Err(invalid_settings()),
+        }
     }
 
     pub fn duration(self) -> Option<Duration> {
@@ -146,7 +159,7 @@ impl Settings {
             FORMAT_VERSION,
             self.options.sleep.into(),
             self.options.display.into(),
-            self.period.index() as u8,
+            self.period as u8,
             language,
             activation,
         ]);
@@ -167,9 +180,7 @@ impl Settings {
         if version != FORMAT_VERSION || sleep > 1 || display > 1 {
             return Err(invalid_settings());
         }
-        let period = *Period::ALL
-            .get(usize::from(period))
-            .ok_or_else(invalid_settings)?;
+        let period = Period::from_settings_code(period)?;
         let language = match language {
             0 => None,
             1 => Some(Language::Japanese),
@@ -228,6 +239,34 @@ mod tests {
             ..settings
         };
         assert!(Settings::decode(disabled.encode()?)? == disabled);
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_every_period_in_v1_1_0_settings() -> io::Result<()> {
+        let fixtures = [
+            (
+                Period::HalfHour,
+                [1, 1, 0, 0, 2, 2, 210, 4, 0, 0, 0, 0, 0, 0],
+            ),
+            (
+                Period::OneHour,
+                [1, 1, 0, 1, 2, 2, 210, 4, 0, 0, 0, 0, 0, 0],
+            ),
+            (
+                Period::TwoHours,
+                [1, 1, 0, 2, 2, 2, 210, 4, 0, 0, 0, 0, 0, 0],
+            ),
+            (
+                Period::Unlimited,
+                [1, 1, 0, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+            ),
+        ];
+        for (period, fixture) in fixtures {
+            let decoded = Settings::decode(fixture)?;
+            assert!(decoded.period == period);
+            assert_eq!(decoded.encode()?, fixture);
+        }
         Ok(())
     }
 }

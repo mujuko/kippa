@@ -83,7 +83,7 @@ impl App {
         let periods = Period::ALL.map(|period| {
             CheckMenuItem::with_id(
                 period.id(),
-                text.periods[period.index()],
+                text.period_label(period),
                 true,
                 period == settings.period,
                 None,
@@ -112,7 +112,7 @@ impl App {
         ])?;
         let tray = TrayIconBuilder::new()
             .with_icon(tray_icon(false)?)
-            .with_tooltip(language.tooltip(false, settings.period.index()))
+            .with_tooltip(language.tooltip(false, settings.period))
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(true)
             .build()?;
@@ -305,9 +305,9 @@ impl App {
         self.sleep.set_checked(self.settings.options.sleep);
         self.display.set_checked(self.settings.options.display);
         self.startup.set_checked(self.startup_registered);
-        for (index, item) in self.periods.iter().enumerate() {
-            item.set_text(text.periods[index]);
-            item.set_checked(index == self.settings.period.index());
+        for (period, item) in Period::ALL.into_iter().zip(&self.periods) {
+            item.set_text(text.period_label(period));
+            item.set_checked(period == self.settings.period);
         }
         self.japanese
             .set_checked(self.language == Language::Japanese);
@@ -317,7 +317,7 @@ impl App {
     fn refresh_menu(&self) -> Result<()> {
         self.refresh_menu_labels();
         let active = self.session.is_some();
-        let tooltip = self.language.tooltip(active, self.settings.period.index());
+        let tooltip = self.language.tooltip(active, self.settings.period);
         // Explorer may not be ready at login. Refresh again after TaskbarCreated.
         let _ = self.tray.set_tooltip(Some(tooltip));
         let _ = self.tray.set_icon(Some(tray_icon(active)?));
@@ -562,12 +562,16 @@ mod tests {
         app.refresh_menu_labels();
         assert_eq!(app.toggle.text(), "Disable");
         assert_eq!(app.period_menu.text(), "Duration");
-        assert_eq!(app.periods[2].text(), "2 hours");
-        assert!(app.periods[2].is_checked());
+        let two_hours = Period::ALL
+            .into_iter()
+            .position(|period| period == Period::TwoHours)
+            .unwrap();
+        assert_eq!(app.periods[two_hours].text(), "2 hours");
+        assert!(app.periods[two_hours].is_checked());
         assert!(app.english.is_checked());
         assert!(!app.japanese.is_checked());
         assert_eq!(
-            app.language.tooltip(true, app.settings.period.index()),
+            app.language.tooltip(true, app.settings.period),
             "kippa — Active (2 hours)"
         );
         assert_eq!(app.session.as_ref().unwrap().deadline, deadline);
@@ -576,7 +580,7 @@ mod tests {
         app.refresh_menu_labels();
         assert_eq!(app.toggle.text(), "無効にする");
         assert_eq!(
-            app.language.tooltip(true, app.settings.period.index()),
+            app.language.tooltip(true, app.settings.period),
             "kippa — 有効（2時間）"
         );
         assert!(app.japanese.is_checked());
