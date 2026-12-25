@@ -33,15 +33,6 @@ impl Period {
         Self::Unlimited,
     ];
 
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::HalfHour => "30m",
-            Self::OneHour => "1h",
-            Self::TwoHours => "2h",
-            Self::Unlimited => "unlimited",
-        }
-    }
-
     fn from_settings_code(code: u8) -> io::Result<Self> {
         match code {
             0 => Ok(Self::HalfHour),

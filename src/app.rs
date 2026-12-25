@@ -2,13 +2,16 @@ use crate::language::Language;
 use crate::power::{Options, Request};
 use crate::settings::{Activation, Period, Settings};
 use crate::startup;
+use std::collections::HashMap;
 use std::error::Error;
 use std::io;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
 use std::sync::{Arc, mpsc};
 use std::time::{Instant, SystemTime};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{
+    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
@@ -37,6 +40,26 @@ struct Session {
     deadline: Option<Instant>,
 }
 
+#[derive(Clone, Copy)]
+enum MenuCommand {
+    Toggle,
+    SetSleep,
+    SetDisplay,
+    SetStartup,
+    SetPeriod(Period),
+    SetLanguage(Language),
+    Exit,
+}
+
+fn bind_command<T: IsMenuItem>(
+    commands: &mut HashMap<MenuId, MenuCommand>,
+    item: T,
+    command: MenuCommand,
+) -> T {
+    commands.insert(item.id().clone(), command);
+    item
+}
+
 struct App {
     session: Option<Session>,
     tray: TrayIcon,
@@ -50,6 +73,7 @@ struct App {
     japanese: CheckMenuItem,
     english: CheckMenuItem,
     exit: MenuItem,
+    menu_commands: HashMap<MenuId, MenuCommand>,
     settings: Settings,
     startup_registered: bool,
     language: Language,
@@ -58,35 +82,37 @@ struct App {
 impl App {
     fn new(settings: Settings, language: Language, startup_registered: bool) -> Result<Self> {
         let text = language.text();
-        let toggle = MenuItem::with_id("toggle", text.enable, true, None);
-        let sleep = CheckMenuItem::with_id(
-            "sleep",
-            text.prevent_sleep,
-            true,
-            settings.options.sleep,
-            None,
+        let mut menu_commands = HashMap::new();
+        let toggle = bind_command(
+            &mut menu_commands,
+            MenuItem::new(text.enable, true, None),
+            MenuCommand::Toggle,
         );
-        let display = CheckMenuItem::with_id(
-            "display",
-            text.keep_display_on,
-            true,
-            settings.options.display,
-            None,
+        let sleep = bind_command(
+            &mut menu_commands,
+            CheckMenuItem::new(text.prevent_sleep, true, settings.options.sleep, None),
+            MenuCommand::SetSleep,
         );
-        let startup = CheckMenuItem::with_id(
-            "startup",
-            text.start_at_login,
-            true,
-            startup_registered,
-            None,
+        let display = bind_command(
+            &mut menu_commands,
+            CheckMenuItem::new(text.keep_display_on, true, settings.options.display, None),
+            MenuCommand::SetDisplay,
+        );
+        let startup = bind_command(
+            &mut menu_commands,
+            CheckMenuItem::new(text.start_at_login, true, startup_registered, None),
+            MenuCommand::SetStartup,
         );
         let periods = Period::ALL.map(|period| {
-            CheckMenuItem::with_id(
-                period.id(),
-                text.period_label(period),
-                true,
-                period == settings.period,
-                None,
+            bind_command(
+                &mut menu_commands,
+                CheckMenuItem::new(
+                    text.period_label(period),
+                    true,
+                    period == settings.period,
+                    None,
+                ),
+                MenuCommand::SetPeriod(period),
             )
         });
         let period_menu = Submenu::new(text.duration, true);
@@ -95,12 +121,22 @@ impl App {
         }
         let settings_menu =
             Submenu::with_items(text.settings, true, &[&sleep, &display, &startup])?;
-        let japanese =
-            CheckMenuItem::with_id("ja", "日本語", true, language == Language::Japanese, None);
-        let english =
-            CheckMenuItem::with_id("en", "English", true, language == Language::English, None);
+        let japanese = bind_command(
+            &mut menu_commands,
+            CheckMenuItem::new("日本語", true, language == Language::Japanese, None),
+            MenuCommand::SetLanguage(Language::Japanese),
+        );
+        let english = bind_command(
+            &mut menu_commands,
+            CheckMenuItem::new("English", true, language == Language::English, None),
+            MenuCommand::SetLanguage(Language::English),
+        );
         let languages = Submenu::with_items("言語 / Language", true, &[&japanese, &english])?;
-        let exit = MenuItem::with_id("exit", text.exit, true, None);
+        let exit = bind_command(
+            &mut menu_commands,
+            MenuItem::new(text.exit, true, None),
+            MenuCommand::Exit,
+        );
         let menu = Menu::with_items(&[
             &toggle,
             &PredefinedMenuItem::separator(),
@@ -130,15 +166,19 @@ impl App {
             japanese,
             english,
             exit,
+            menu_commands,
             startup_registered,
             language,
         })
     }
 
-    fn handle_menu(&mut self, command: &str) -> Result<()> {
+    fn handle_menu(&mut self, command: MenuCommand) -> Result<()> {
+        let expired = self.expire_if_due();
         match command {
-            "toggle" if self.session.is_some() => self.stop(),
-            "toggle" if self.settings.options.any() => {
+            // A queued disable can arrive just after expiry.
+            MenuCommand::Toggle if expired => {}
+            MenuCommand::Toggle if self.session.is_some() => self.stop(),
+            MenuCommand::Toggle if self.settings.options.any() => {
                 let expires_at = self
                     .settings
                     .period
@@ -146,29 +186,23 @@ impl App {
                     .map(|duration| SystemTime::now() + duration);
                 self.start(expires_at)?;
             }
-            "sleep" => self.set_options(Options {
+            MenuCommand::Toggle => {}
+            MenuCommand::SetSleep => self.set_options(Options {
                 sleep: self.sleep.is_checked(),
                 ..self.settings.options
             })?,
-            "display" => self.set_options(Options {
+            MenuCommand::SetDisplay => self.set_options(Options {
                 display: self.display.is_checked(),
                 ..self.settings.options
             })?,
-            "startup" => {
+            MenuCommand::SetStartup => {
                 let enabled = self.startup.is_checked();
                 startup::set_enabled(enabled)?;
                 self.startup_registered = enabled;
             }
-            "ja" => self.set_language(Language::Japanese)?,
-            "en" => self.set_language(Language::English)?,
-            command => {
-                if let Some(period) = Period::ALL
-                    .into_iter()
-                    .find(|period| period.id() == command)
-                {
-                    self.set_period(period)?;
-                }
-            }
+            MenuCommand::SetLanguage(language) => self.set_language(language)?,
+            MenuCommand::SetPeriod(period) => self.set_period(period)?,
+            MenuCommand::Exit => unsafe { PostQuitMessage(0) },
         }
         Ok(())
     }
@@ -375,21 +409,16 @@ pub fn run(language: &mut Language) -> Result<()> {
                 let Ok(event) = receive.try_recv() else {
                     continue;
                 };
-                let command = event.id().as_ref();
-                if command == "exit" {
-                    break;
-                }
-                // A queued "disable" can arrive just after expiry.
-                if app.expire_if_due() && command == "toggle" {
-                    (Ok(()), text.power_update_error)
+                let Some(&command) = app.menu_commands.get(event.id()) else {
+                    debug_assert!(false, "unbound tray menu item: {:?}", event.id());
+                    continue;
+                };
+                let error_message = if matches!(command, MenuCommand::SetStartup) {
+                    text.startup_update_error
                 } else {
-                    let error_message = if command == "startup" {
-                        text.startup_update_error
-                    } else {
-                        text.power_update_error
-                    };
-                    (app.handle_menu(command), error_message)
-                }
+                    text.power_update_error
+                };
+                (app.handle_menu(command), error_message)
             }
             SESSION_TIMER if msg.hwnd.is_null() => {
                 (app.on_timer().map_err(Into::into), text.power_update_error)
@@ -541,6 +570,7 @@ fn report_error(message: &str, error: impl std::fmt::Display) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use MenuCommand::*;
     use std::time::{Duration, UNIX_EPOCH};
     use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW, SendMessageW};
 
@@ -552,11 +582,11 @@ mod tests {
         };
         let mut app = App::new(settings, Language::Japanese, false)?;
         assert_eq!(app.toggle.text(), "有効にする");
-        app.handle_menu("2h")?;
-        app.handle_menu("toggle")?;
+        app.handle_menu(SetPeriod(Period::TwoHours))?;
+        app.handle_menu(Toggle)?;
         let deadline = app.session.as_ref().unwrap().deadline;
 
-        app.handle_menu("en")?;
+        app.handle_menu(SetLanguage(Language::English))?;
         app.refresh_menu_labels();
         assert_eq!(app.toggle.text(), "Disable");
         assert_eq!(app.period_menu.text(), "Duration");
@@ -574,7 +604,7 @@ mod tests {
         );
         assert_eq!(app.session.as_ref().unwrap().deadline, deadline);
 
-        app.handle_menu("ja")?;
+        app.handle_menu(SetLanguage(Language::Japanese))?;
         app.refresh_menu_labels();
         assert_eq!(app.toggle.text(), "無効にする");
         assert_eq!(
@@ -599,20 +629,20 @@ mod tests {
         };
         let mut app = App::new(settings, Language::Japanese, false)?;
         assert!(app.session.is_none());
-        app.handle_menu("toggle")?;
+        app.handle_menu(Toggle)?;
         assert!(app.session.as_ref().unwrap().deadline.is_some());
 
-        app.handle_menu("unlimited")?;
+        app.handle_menu(SetPeriod(Period::Unlimited))?;
         app.on_timer()?;
         assert!(app.session.as_ref().unwrap().deadline.is_none());
 
         app.display.set_checked(true);
-        app.handle_menu("display")?;
+        app.handle_menu(SetDisplay)?;
         app.sleep.set_checked(false);
-        app.handle_menu("sleep")?;
+        app.handle_menu(SetSleep)?;
         assert!(app.session.is_some());
 
-        app.handle_menu("1h")?;
+        app.handle_menu(SetPeriod(Period::OneHour))?;
         let deadline = Instant::now() + Duration::from_millis(30);
         app.session.as_mut().unwrap().deadline = Some(deadline);
         arm_timer(app.tray.window_handle(), Some(deadline))?;
@@ -674,7 +704,7 @@ mod tests {
         assert!(app.session.is_none());
 
         let before = SystemTime::now();
-        app.handle_menu("30m")?;
+        app.handle_menu(SetPeriod(Period::HalfHour))?;
         assert!(app.settings.period == Period::HalfHour);
         let Activation::Enabled {
             expires_at: Some(expires_at),
@@ -685,7 +715,7 @@ mod tests {
         assert!(expires_at >= before + Duration::from_secs(30 * 60));
         assert!(expires_at <= SystemTime::now() + Duration::from_secs(30 * 60));
 
-        app.handle_menu("unlimited")?;
+        app.handle_menu(SetPeriod(Period::Unlimited))?;
         assert!(app.settings.period == Period::Unlimited);
         assert!(app.settings.activation == Activation::Enabled { expires_at: None });
         assert!(app.session.is_none());
@@ -740,7 +770,7 @@ mod tests {
         send_power_event(&mut app, PBT_APMRESUMESUSPEND)?;
         assert!(app.session.as_ref().unwrap().deadline.is_none());
 
-        app.handle_menu("30m")?;
+        app.handle_menu(SetPeriod(Period::HalfHour))?;
         let expires_at = SystemTime::now() + Duration::from_secs(30);
         app.start(Some(expires_at))?;
         send_power_event(&mut app, PBT_APMSUSPEND)?;
