@@ -33,7 +33,7 @@ kippa initially uses Japanese when the Windows display language is Japanese and 
 
 The power request ends when the timer expires, when you select **Disable** or **Exit**, or when you uncheck both options.
 
-When Windows wakes from sleep or hibernation, kippa resumes active, unexpired power requests.
+After Windows wakes from sleep or hibernation and detects user activity, kippa resumes active, unexpired power requests.
 
 ### Start at login
 

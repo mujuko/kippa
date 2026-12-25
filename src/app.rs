@@ -17,9 +17,9 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EndMenu, GetMessageW, KillTimer, MB_ICONERROR, MB_OK, MSG, MessageBoxW,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PostQuitMessage, PostThreadMessageW,
-    RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP, WM_ENDSESSION, WM_NCDESTROY,
-    WM_POWERBROADCAST,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostQuitMessage,
+    PostThreadMessageW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP, WM_ENDSESSION,
+    WM_NCDESTROY, WM_POWERBROADCAST,
 };
 use windows_sys::w;
 
@@ -217,9 +217,9 @@ impl App {
 
     fn on_power_event(&mut self, event: u32) -> io::Result<()> {
         match event {
-            PBT_APMSUSPEND => self.release_session(),
-            PBT_APMRESUMEAUTOMATIC => {
-                // Windows may have terminated the old power requests during sleep.
+            // Automatic wake can be unattended. Wait for Windows to report user activity.
+            PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC => self.release_session(),
+            PBT_APMRESUMESUSPEND => {
                 self.release_session();
                 self.restore()?;
             }
@@ -472,7 +472,12 @@ unsafe extern "system" fn tray_window(
     taskbar_created: usize,
 ) -> LRESULT {
     match message {
-        WM_POWERBROADCAST if matches!(wparam as u32, PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC) => unsafe {
+        WM_POWERBROADCAST
+            if matches!(
+                wparam as u32,
+                PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND
+            ) =>
+        unsafe {
             PostThreadMessageW(GetCurrentThreadId(), POWER_EVENT, wparam, 0);
             EndMenu();
         },
@@ -728,6 +733,9 @@ mod tests {
         assert!(app.session.is_none());
         assert!(app.settings.activation == Activation::Enabled { expires_at: None });
         send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
+        assert!(app.session.is_none());
+        assert!(app.settings.activation == Activation::Enabled { expires_at: None });
+        send_power_event(&mut app, PBT_APMRESUMESUSPEND)?;
         assert!(app.session.as_ref().unwrap().deadline.is_none());
 
         app.handle_menu("30m")?;
@@ -735,6 +743,7 @@ mod tests {
         app.start(Some(expires_at))?;
         send_power_event(&mut app, PBT_APMSUSPEND)?;
         send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
+        send_power_event(&mut app, PBT_APMRESUMESUSPEND)?;
         let deadline = app.session.as_ref().unwrap().deadline.unwrap();
         assert!(deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(30));
         assert!(
@@ -749,11 +758,13 @@ mod tests {
             expires_at: Some(UNIX_EPOCH),
         };
         send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
+        send_power_event(&mut app, PBT_APMRESUMESUSPEND)?;
         assert!(app.session.is_none());
         assert!(app.settings.activation == Activation::Disabled);
 
         send_power_event(&mut app, PBT_APMSUSPEND)?;
         send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
+        send_power_event(&mut app, PBT_APMRESUMESUSPEND)?;
         assert!(app.session.is_none());
         assert!(app.settings.activation == Activation::Disabled);
         Ok(())
