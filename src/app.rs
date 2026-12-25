@@ -356,9 +356,7 @@ pub fn run(language: &mut Language) -> Result<()> {
     })));
 
     if let Err(error) = app.restore() {
-        app.stop();
-        // A failed startup request is transient. Keep the saved preference for the next launch.
-        saved_settings = app.settings;
+        // Keep the user's activation preference so the next launch can retry.
         report_error(app.language.text().power_update_error, error);
     }
     save_settings(app.settings, &mut saved_settings, app.language);
