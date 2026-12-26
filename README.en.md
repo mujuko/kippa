@@ -35,13 +35,15 @@ If kippa cannot read the saved settings, it starts inactive. To save your curren
 
 The power request ends when the timer expires, when you select **Disable** or **Exit**, or when you uncheck both options.
 
-After Windows wakes from sleep or hibernation and detects user activity, kippa resumes active, unexpired power requests.
+kippa resumes active, unexpired power requests when you wake the PC with a local action such as pressing the power button, or use the physical console after an unattended wake.
 
 ### Start at login
 
 Before enabling automatic startup, place `kippa.exe` in a permanent local folder you control.
 
-Enable **Settings → Start at login** to launch kippa in the notification area with your saved settings when you log in to Windows. Start at login is off by default and can be set independently of power requests. If you move `kippa.exe` after enabling it, run kippa from its new location and turn **Start at login** off and back on.
+Enable **Settings → Start at login** to launch kippa in the notification area with your saved settings when you log in to Windows. Start at login is off by default and can be set independently of power requests.
+
+If you move `kippa.exe` or extract an update to another folder, exit kippa and start it from the new location. Select **Settings → Update start-at-login path** to use the new location at your next login.
 
 ## Windows power management
 
