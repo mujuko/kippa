@@ -1,7 +1,7 @@
 use crate::language::Language;
 use crate::power::{Options, Request};
 use crate::settings::{Activation, Period, Settings};
-use crate::startup;
+use crate::startup::{self, Registration};
 use std::collections::HashMap;
 use std::error::Error;
 use std::io;
@@ -46,6 +46,7 @@ enum MenuCommand {
     SetSleep,
     SetDisplay,
     SetStartup,
+    UpdateStartup,
     SetPeriod(Period),
     SetLanguage(Language),
     ReplaceSavedSettings,
@@ -68,6 +69,7 @@ struct App {
     sleep: CheckMenuItem,
     display: CheckMenuItem,
     startup: CheckMenuItem,
+    update_startup: Option<MenuItem>,
     periods: [CheckMenuItem; Period::ALL.len()],
     period_menu: Submenu,
     settings_menu: Submenu,
@@ -78,7 +80,7 @@ struct App {
     menu_commands: HashMap<MenuId, MenuCommand>,
     settings: Settings,
     saved_settings: Option<Settings>,
-    startup_registered: Option<bool>,
+    startup_registration: Option<Registration>,
     language: Language,
 }
 
@@ -86,7 +88,7 @@ impl App {
     fn new(
         saved_settings: Option<Settings>,
         system_language: Language,
-        startup_registered: Option<bool>,
+        startup_registration: Option<Registration>,
     ) -> Result<Self> {
         let settings = saved_settings.unwrap_or_else(|| Settings {
             activation: Activation::Disabled,
@@ -114,8 +116,11 @@ impl App {
             &mut menu_commands,
             CheckMenuItem::new(
                 text.start_at_login,
-                startup_registered.is_some(),
-                startup_registered.unwrap_or(false),
+                startup_registration.is_some(),
+                matches!(
+                    startup_registration,
+                    Some(Registration::Current | Registration::Elsewhere)
+                ),
                 None,
             ),
             MenuCommand::SetStartup,
@@ -138,6 +143,17 @@ impl App {
         }
         let settings_menu =
             Submenu::with_items(text.settings, true, &[&sleep, &display, &startup])?;
+        let update_startup = if startup_registration == Some(Registration::Elsewhere) {
+            let item = bind_command(
+                &mut menu_commands,
+                MenuItem::new(text.update_startup, true, None),
+                MenuCommand::UpdateStartup,
+            );
+            settings_menu.append(&item)?;
+            Some(item)
+        } else {
+            None
+        };
         let replace_saved_settings = if saved_settings.is_none() {
             let item = bind_command(
                 &mut menu_commands,
@@ -187,6 +203,7 @@ impl App {
             sleep,
             display,
             startup,
+            update_startup,
             periods,
             period_menu,
             settings_menu,
@@ -197,7 +214,7 @@ impl App {
             replace_saved_settings,
             exit,
             menu_commands,
-            startup_registered,
+            startup_registration,
             language,
         })
     }
@@ -225,12 +242,14 @@ impl App {
                 display: self.display.is_checked(),
                 ..self.settings.options
             })?,
-            MenuCommand::SetStartup if self.startup_registered.is_some() => {
-                let enabled = self.startup.is_checked();
-                startup::set_enabled(enabled)?;
-                self.startup_registered = Some(enabled);
+            MenuCommand::SetStartup | MenuCommand::UpdateStartup
+                if self.startup_registration.is_some() =>
+            {
+                let enabled =
+                    matches!(command, MenuCommand::UpdateStartup) || self.startup.is_checked();
+                self.set_startup(enabled, startup::set_enabled)?;
             }
-            MenuCommand::SetStartup => {}
+            MenuCommand::SetStartup | MenuCommand::UpdateStartup => {}
             MenuCommand::SetLanguage(language) => self.set_language(language)?,
             MenuCommand::SetPeriod(period) => self.set_period(period)?,
             MenuCommand::ReplaceSavedSettings => self.persist_settings(true, Settings::save)?,
@@ -333,6 +352,20 @@ impl App {
         Ok(())
     }
 
+    fn set_startup(
+        &mut self,
+        enabled: bool,
+        register: impl FnOnce(bool) -> io::Result<()>,
+    ) -> io::Result<()> {
+        register(enabled)?;
+        self.startup_registration = Some(if enabled {
+            Registration::Current
+        } else {
+            Registration::Disabled
+        });
+        Ok(())
+    }
+
     fn expire_if_due(&mut self) -> bool {
         let deadline = self.session.as_ref().and_then(|session| session.deadline);
         if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
@@ -387,15 +420,26 @@ impl App {
         });
         self.sleep.set_text(text.prevent_sleep);
         self.display.set_text(text.keep_display_on);
-        self.startup.set_text(text.start_at_login);
+        let startup_elsewhere = self.startup_registration == Some(Registration::Elsewhere);
+        self.startup.set_text(if startup_elsewhere {
+            text.startup_elsewhere
+        } else {
+            text.start_at_login
+        });
+        if let Some(item) = &self.update_startup {
+            item.set_text(text.update_startup);
+            item.set_enabled(startup_elsewhere);
+        }
         self.period_menu.set_text(text.duration);
         self.settings_menu.set_text(text.settings);
         self.exit.set_text(text.exit);
         self.toggle.set_enabled(self.settings.options.any());
         self.sleep.set_checked(self.settings.options.sleep);
         self.display.set_checked(self.settings.options.display);
-        self.startup
-            .set_checked(self.startup_registered.unwrap_or(false));
+        self.startup.set_checked(matches!(
+            self.startup_registration,
+            Some(Registration::Current | Registration::Elsewhere)
+        ));
         if let Some(item) = &self.replace_saved_settings {
             item.set_text(text.replace_saved_settings);
         }
@@ -485,7 +529,9 @@ pub fn run(language: &mut Language) -> Result<()> {
                     continue;
                 };
                 let error_message = match command {
-                    MenuCommand::SetStartup => text.startup_update_error,
+                    MenuCommand::SetStartup | MenuCommand::UpdateStartup => {
+                        text.startup_update_error
+                    }
                     MenuCommand::ReplaceSavedSettings => text.settings_save_error,
                     _ => text.power_update_error,
                 };
@@ -635,6 +681,7 @@ mod tests {
     use MenuCommand::*;
     use std::time::{Duration, UNIX_EPOCH};
     use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW, SendMessageW};
+    const STARTUP_OFF: Option<Registration> = Some(Registration::Disabled);
 
     #[test]
     fn changing_language_translates_the_menu_and_preserves_the_active_period() -> Result<()> {
@@ -642,7 +689,7 @@ mod tests {
             activation: Activation::Disabled,
             ..Settings::default()
         };
-        let mut app = App::new(Some(settings), Language::Japanese, Some(false))?;
+        let mut app = App::new(Some(settings), Language::Japanese, STARTUP_OFF)?;
         assert_eq!(app.toggle.text(), "有効にする");
         app.handle_menu(SetPeriod(Period::TwoHours))?;
         app.handle_menu(Toggle)?;
@@ -689,7 +736,7 @@ mod tests {
             },
             ..Settings::default()
         };
-        let mut app = App::new(Some(settings), Language::Japanese, Some(false))?;
+        let mut app = App::new(Some(settings), Language::Japanese, STARTUP_OFF)?;
         assert!(app.session.is_none());
         app.handle_menu(Toggle)?;
         assert!(app.session.as_ref().unwrap().deadline.is_some());
@@ -731,7 +778,7 @@ mod tests {
 
     #[test]
     fn startup_activates_defaults_and_restores_only_unexpired_sessions() -> Result<()> {
-        let mut app = App::new(Some(Settings::default()), Language::Japanese, Some(false))?;
+        let mut app = App::new(Some(Settings::default()), Language::Japanese, STARTUP_OFF)?;
         app.restore()?;
         assert!(app.settings.options.sleep && app.settings.options.display);
         assert!(app.session.as_ref().unwrap().deadline.is_none());
@@ -762,7 +809,7 @@ mod tests {
 
     #[test]
     fn unreadable_settings_start_inactive_and_require_explicit_replacement() -> Result<()> {
-        let mut app = App::new(None, Language::English, Some(false))?;
+        let mut app = App::new(None, Language::English, STARTUP_OFF)?;
         app.restore()?;
         assert!(app.session.is_none());
         assert!(app.settings.activation == Activation::Disabled);
@@ -797,8 +844,40 @@ mod tests {
     }
 
     #[test]
+    fn offers_to_update_startup_when_the_executable_has_moved() -> Result<()> {
+        let mut app = App::new(
+            Some(Settings::default()),
+            Language::English,
+            Some(Registration::Elsewhere),
+        )?;
+        app.refresh_menu_labels();
+        assert!(app.startup.is_checked());
+        assert_eq!(
+            app.startup.text(),
+            Language::English.text().startup_elsewhere
+        );
+        assert!(app.update_startup.as_ref().unwrap().is_enabled());
+
+        assert!(
+            app.set_startup(true, |_| Err(io::ErrorKind::PermissionDenied.into()))
+                .is_err()
+        );
+        app.refresh_menu_labels();
+        assert!(app.update_startup.as_ref().unwrap().is_enabled());
+
+        app.set_startup(true, |enabled| {
+            assert!(enabled);
+            Ok(())
+        })?;
+        app.refresh_menu_labels();
+        assert_eq!(app.startup.text(), "Start at login");
+        assert!(!app.update_startup.as_ref().unwrap().is_enabled());
+        Ok(())
+    }
+
+    #[test]
     fn changing_period_preserves_valid_activation_when_the_session_is_unavailable() -> Result<()> {
-        let mut app = App::new(Some(Settings::default()), Language::Japanese, Some(false))?;
+        let mut app = App::new(Some(Settings::default()), Language::Japanese, STARTUP_OFF)?;
         // A failed restoration can leave the saved activation enabled without a session.
         assert!(app.session.is_none());
 
@@ -823,7 +902,7 @@ mod tests {
 
     #[test]
     fn power_events_restore_only_active_unexpired_sessions() -> Result<()> {
-        let mut app = App::new(Some(Settings::default()), Language::Japanese, Some(false))?;
+        let mut app = App::new(Some(Settings::default()), Language::Japanese, STARTUP_OFF)?;
         app.restore()?;
 
         let hwnd = app.tray.window_handle();
