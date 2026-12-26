@@ -33,6 +33,8 @@ kippa initially uses Japanese when the Windows display language is Japanese and 
 
 If kippa cannot read the saved settings, it starts inactive. To save your current preferences in their place, select **Settings → Replace saved settings**.
 
+The notification area menu shows **Settings (not saved)** when preferences have not been saved. After resolving a write error, select **Retry saving settings**.
+
 The power request ends when the timer expires, when you select **Disable** or **Exit**, or when you uncheck both options.
 
 kippa resumes active, unexpired power requests when you wake the PC with a local action such as pressing the power button, or use the physical console after an unattended wake.

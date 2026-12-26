@@ -7,6 +7,7 @@ use std::error::Error;
 use std::io;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Instant, SystemTime};
 use tray_icon::menu::{
@@ -50,7 +51,7 @@ enum MenuCommand {
     UpdateStartup,
     SetPeriod(Period),
     SetLanguage(Language),
-    ReplaceSavedSettings,
+    SaveSettings,
     Exit,
 }
 
@@ -79,11 +80,12 @@ struct App {
     settings_menu: Submenu,
     japanese: CheckMenuItem,
     english: CheckMenuItem,
-    replace_saved_settings: Option<MenuItem>,
+    save_settings_item: MenuItem,
     exit: MenuItem,
     menu_commands: HashMap<MenuId, MenuCommand>,
     settings: Settings,
     saved_settings: Option<Settings>,
+    settings_save_failed: bool,
     startup_registration: Option<Registration>,
     language: Language,
 }
@@ -163,17 +165,11 @@ impl App {
         } else {
             None
         };
-        let replace_saved_settings = if saved_settings.is_none() {
-            let item = bind_command(
-                &mut menu_commands,
-                MenuItem::new(text.replace_saved_settings, true, None),
-                MenuCommand::ReplaceSavedSettings,
-            );
-            settings_menu.append(&item)?;
-            Some(item)
-        } else {
-            None
-        };
+        let save_settings_item = bind_command(
+            &mut menu_commands,
+            MenuItem::new(text.retry_save_settings, true, None),
+            MenuCommand::SaveSettings,
+        );
         let japanese = bind_command(
             &mut menu_commands,
             CheckMenuItem::new("日本語", true, language == Language::Japanese, None),
@@ -221,9 +217,10 @@ impl App {
             settings_menu,
             settings,
             saved_settings,
+            settings_save_failed: false,
             japanese,
             english,
-            replace_saved_settings,
+            save_settings_item,
             exit,
             menu_commands,
             startup_registration,
@@ -266,7 +263,7 @@ impl App {
             MenuCommand::SetStartup | MenuCommand::UpdateStartup => {}
             MenuCommand::SetLanguage(language) => self.set_language(language)?,
             MenuCommand::SetPeriod(period) => self.set_period(period)?,
-            MenuCommand::ReplaceSavedSettings => self.persist_settings(true, Settings::save)?,
+            MenuCommand::SaveSettings => self.save_changed_settings(true),
             MenuCommand::Exit => unsafe { PostQuitMessage(0) },
         }
         Ok(())
@@ -401,25 +398,26 @@ impl App {
 
     fn persist_settings(
         &mut self,
-        replace_unreadable: bool,
+        user_requested: bool,
         write: impl FnOnce(Settings) -> io::Result<()>,
     ) -> io::Result<()> {
-        match self.saved_settings {
-            Some(saved) if saved == self.settings => return Ok(()),
-            None if !replace_unreadable => return Ok(()),
-            _ => {}
+        if self.saved_settings == Some(self.settings) {
+            self.settings_save_failed = false;
+            return Ok(());
         }
-        write(self.settings)?;
+        if !user_requested && (self.saved_settings.is_none() || self.settings_save_failed) {
+            return Ok(());
+        }
+        let result = write(self.settings);
+        self.settings_save_failed = result.is_err();
+        result?;
         self.saved_settings = Some(self.settings);
-        if let Some(item) = &self.replace_saved_settings {
-            item.set_enabled(false);
-        }
         Ok(())
     }
 
-    fn save_changed_settings(&mut self) {
-        if let Err(error) = self.persist_settings(false, Settings::save) {
-            report_error(self.language.text().settings_save_error, error);
+    fn save_changed_settings(&mut self, user_requested: bool) {
+        if let Err(error) = self.persist_settings(user_requested, Settings::save) {
+            report_settings_save_error(self.language.text().settings_save_error, error);
         }
     }
 
@@ -457,7 +455,12 @@ impl App {
             item.set_enabled(startup_elsewhere);
         }
         self.period_menu.set_text(text.duration);
-        self.settings_menu.set_text(text.settings);
+        let settings_unsaved = self.saved_settings != Some(self.settings);
+        self.settings_menu.set_text(if settings_unsaved {
+            text.settings_unsaved
+        } else {
+            text.settings
+        });
         self.exit.set_text(text.exit);
         self.toggle.set_enabled(self.settings.options.any());
         self.sleep.set_checked(self.settings.options.sleep);
@@ -466,9 +469,13 @@ impl App {
             self.startup_registration,
             Some(Registration::Current | Registration::Elsewhere)
         ));
-        if let Some(item) = &self.replace_saved_settings {
-            item.set_text(text.replace_saved_settings);
-        }
+        self.save_settings_item
+            .set_text(if self.saved_settings.is_none() {
+                text.replace_saved_settings
+            } else {
+                text.retry_save_settings
+            });
+        self.save_settings_item.set_enabled(settings_unsaved);
         for (period, item) in Period::ALL.into_iter().zip(&self.periods) {
             item.set_text(text.period_label(period));
             item.set_checked(period == self.settings.period);
@@ -490,12 +497,27 @@ impl App {
             (true, false) => self.menu.remove(&self.retry_restore)?,
             _ => {}
         }
+        let settings_unsaved = self.saved_settings != Some(self.settings);
+        let save_visible = self
+            .settings_menu
+            .items()
+            .iter()
+            .any(|item| item.id() == self.save_settings_item.id());
+        match (save_visible, settings_unsaved) {
+            (false, true) => self.settings_menu.append(&self.save_settings_item)?,
+            (true, false) => self.settings_menu.remove(&self.save_settings_item)?,
+            _ => {}
+        }
         let active = self.session.is_some();
-        let tooltip = if self.restore_failed {
+        let mut tooltip = if self.restore_failed {
             format!("kippa — {}", self.language.text().restore_failed)
         } else {
             self.language.tooltip(active, self.settings.period)
         };
+        if settings_unsaved {
+            tooltip.push_str(" · ");
+            tooltip.push_str(self.language.text().settings_unsaved);
+        }
         // Explorer may not be ready at login. Refresh again after TaskbarCreated.
         let _ = self.tray.set_tooltip(Some(tooltip));
         let _ = self.tray.set_icon(Some(tray_icon(active)?));
@@ -548,7 +570,7 @@ pub fn run(language: &mut Language) -> Result<()> {
         // Keep the user's activation preference so the next launch can retry.
         report_error(app.language.text().power_update_error, error);
     }
-    app.save_changed_settings();
+    app.save_changed_settings(false);
     app.refresh_menu()?;
 
     loop {
@@ -572,7 +594,6 @@ pub fn run(language: &mut Language) -> Result<()> {
                     MenuCommand::SetStartup | MenuCommand::UpdateStartup => {
                         text.startup_update_error
                     }
-                    MenuCommand::ReplaceSavedSettings => text.settings_save_error,
                     _ => text.power_update_error,
                 };
                 (app.handle_menu(command), error_message)
@@ -596,7 +617,7 @@ pub fn run(language: &mut Language) -> Result<()> {
                 continue;
             }
         };
-        app.save_changed_settings();
+        app.save_changed_settings(false);
         *language = app.language;
         app.refresh_menu()?;
         if let Err(error) = result {
@@ -713,6 +734,18 @@ fn report_error(message: &str, error: impl std::fmt::Display) {
     let message = format!("{message}\n{error}");
     // Keep the tray's message loop and session timer running while the dialog is open.
     std::thread::spawn(move || show_error(&message));
+}
+
+fn report_settings_save_error(message: &str, error: io::Error) {
+    static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
+    if DIALOG_OPEN.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let message = format!("{message}\n{error}");
+    std::thread::spawn(move || {
+        show_error(&message);
+        DIALOG_OPEN.store(false, Ordering::Relaxed);
+    });
 }
 
 #[cfg(test)]
@@ -856,11 +889,14 @@ mod tests {
 
         app.handle_menu(SetPeriod(Period::OneHour))?;
         app.persist_settings(false, |_| panic!("unreadable settings must be preserved"))?;
+        app.refresh_menu()?;
+        assert_eq!(app.settings_menu.text(), "Settings (not saved)");
+        assert_eq!(app.save_settings_item.text(), "Replace saved settings");
         let write_error =
             app.persist_settings(true, |_| Err(io::ErrorKind::PermissionDenied.into()));
         assert!(write_error.is_err());
         assert!(app.saved_settings.is_none());
-        assert!(app.replace_saved_settings.as_ref().unwrap().is_enabled());
+        assert!(app.save_settings_item.is_enabled());
 
         let mut written = None;
         app.persist_settings(true, |settings| {
@@ -869,7 +905,40 @@ mod tests {
         })?;
         assert!(written == Some(app.settings));
         assert!(app.saved_settings == written);
-        assert!(!app.replace_saved_settings.as_ref().unwrap().is_enabled());
+        app.refresh_menu()?;
+        assert_eq!(app.settings_menu.text(), "Settings");
+        assert!(!app.save_settings_item.is_enabled());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_setting_save_is_visible_and_retries_only_on_request() -> Result<()> {
+        let settings = Settings {
+            activation: Activation::Disabled,
+            ..Settings::default()
+        };
+        let mut app = App::new(Some(settings), Language::English, STARTUP_OFF)?;
+        app.handle_menu(SetPeriod(Period::OneHour))?;
+
+        let write_error =
+            app.persist_settings(false, |_| Err(io::ErrorKind::PermissionDenied.into()));
+        assert!(write_error.is_err());
+        assert!(app.saved_settings == Some(settings));
+        app.refresh_menu()?;
+        assert_eq!(app.settings_menu.text(), "Settings (not saved)");
+        assert_eq!(app.save_settings_item.text(), "Retry saving settings");
+        assert!(app.save_settings_item.is_enabled());
+
+        app.persist_settings(false, |_| {
+            panic!("automatic events must not repeat the failed write")
+        })?;
+        app.persist_settings(true, |settings| {
+            assert!(settings.period == Period::OneHour);
+            Ok(())
+        })?;
+        app.refresh_menu()?;
+        assert_eq!(app.settings_menu.text(), "Settings");
+        assert!(!app.save_settings_item.is_enabled());
         Ok(())
     }
 
@@ -879,7 +948,8 @@ mod tests {
         app.restore()?;
         assert!(app.session.is_some());
         assert!(!app.startup.is_enabled());
-        assert!(app.replace_saved_settings.is_none());
+        app.refresh_menu()?;
+        assert!(!app.save_settings_item.is_enabled());
         Ok(())
     }
 
