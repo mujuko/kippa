@@ -43,6 +43,7 @@ struct Session {
 #[derive(Clone, Copy)]
 enum MenuCommand {
     Toggle,
+    RetryRestore,
     SetSleep,
     SetDisplay,
     SetStartup,
@@ -64,8 +65,11 @@ fn bind_command<T: IsMenuItem>(
 
 struct App {
     session: Option<Session>,
+    restore_failed: bool,
     tray: TrayIcon,
+    menu: Menu,
     toggle: MenuItem,
+    retry_restore: MenuItem,
     sleep: CheckMenuItem,
     display: CheckMenuItem,
     startup: CheckMenuItem,
@@ -101,6 +105,11 @@ impl App {
             &mut menu_commands,
             MenuItem::new(text.enable, true, None),
             MenuCommand::Toggle,
+        );
+        let retry_restore = bind_command(
+            &mut menu_commands,
+            MenuItem::new(text.retry_restore, true, None),
+            MenuCommand::RetryRestore,
         );
         let sleep = bind_command(
             &mut menu_commands,
@@ -193,13 +202,16 @@ impl App {
         let tray = TrayIconBuilder::new()
             .with_icon(tray_icon(false)?)
             .with_tooltip(language.tooltip(false, settings.period))
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(true)
             .build()?;
         Ok(Self {
             session: None,
+            restore_failed: false,
             tray,
+            menu,
             toggle,
+            retry_restore,
             sleep,
             display,
             startup,
@@ -224,7 +236,7 @@ impl App {
         match command {
             // A queued disable can arrive just after expiry.
             MenuCommand::Toggle if expired => {}
-            MenuCommand::Toggle if self.session.is_some() => self.stop(),
+            MenuCommand::Toggle if self.session.is_some() || self.restore_failed => self.stop(),
             MenuCommand::Toggle if self.settings.options.any() => {
                 let expires_at = self
                     .settings
@@ -234,6 +246,8 @@ impl App {
                 self.start(expires_at)?;
             }
             MenuCommand::Toggle => {}
+            MenuCommand::RetryRestore if self.restore_failed => self.restore()?,
+            MenuCommand::RetryRestore => {}
             MenuCommand::SetSleep => self.set_options(Options {
                 sleep: self.sleep.is_checked(),
                 ..self.settings.options
@@ -259,8 +273,17 @@ impl App {
     }
 
     fn restore(&mut self) -> io::Result<()> {
+        self.restore_with(Self::start)
+    }
+
+    fn restore_with(
+        &mut self,
+        start: impl FnOnce(&mut Self, Option<SystemTime>) -> io::Result<()>,
+    ) -> io::Result<()> {
         if let Activation::Enabled { expires_at } = self.settings.activation {
-            self.start(expires_at)?;
+            let result = start(self, expires_at);
+            self.restore_failed = result.is_err();
+            return result;
         }
         Ok(())
     }
@@ -292,6 +315,7 @@ impl App {
 
     fn stop(&mut self) {
         self.release_session();
+        self.restore_failed = false;
         self.settings.activation = Activation::Disabled;
     }
 
@@ -413,11 +437,13 @@ impl App {
 
     fn refresh_menu_labels(&self) {
         let text = self.language.text();
-        self.toggle.set_text(if self.session.is_some() {
-            text.disable
-        } else {
-            text.enable
-        });
+        self.toggle
+            .set_text(if self.session.is_some() || self.restore_failed {
+                text.disable
+            } else {
+                text.enable
+            });
+        self.retry_restore.set_text(text.retry_restore);
         self.sleep.set_text(text.prevent_sleep);
         self.display.set_text(text.keep_display_on);
         let startup_elsewhere = self.startup_registration == Some(Registration::Elsewhere);
@@ -454,8 +480,22 @@ impl App {
 
     fn refresh_menu(&self) -> Result<()> {
         self.refresh_menu_labels();
+        let retry_visible = self
+            .menu
+            .items()
+            .iter()
+            .any(|item| item.id() == self.retry_restore.id());
+        match (retry_visible, self.restore_failed) {
+            (false, true) => self.menu.insert(&self.retry_restore, 1)?,
+            (true, false) => self.menu.remove(&self.retry_restore)?,
+            _ => {}
+        }
         let active = self.session.is_some();
-        let tooltip = self.language.tooltip(active, self.settings.period);
+        let tooltip = if self.restore_failed {
+            format!("kippa — {}", self.language.text().restore_failed)
+        } else {
+            self.language.tooltip(active, self.settings.period)
+        };
         // Explorer may not be ready at login. Refresh again after TaskbarCreated.
         let _ = self.tray.set_tooltip(Some(tooltip));
         let _ = self.tray.set_icon(Some(tray_icon(active)?));
@@ -897,6 +937,43 @@ mod tests {
         assert!(app.settings.period == Period::Unlimited);
         assert!(app.settings.activation == Activation::Enabled { expires_at: None });
         assert!(app.session.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_power_restore_can_be_retried_or_explicitly_disabled() -> Result<()> {
+        let mut app = App::new(Some(Settings::default()), Language::English, STARTUP_OFF)?;
+        let failed_restore = |_: &mut App, _| Err(io::ErrorKind::PermissionDenied.into());
+        assert!(app.restore_with(failed_restore).is_err());
+        app.refresh_menu()?;
+        assert!(app.restore_failed);
+        assert!(app.session.is_none());
+        assert_eq!(app.toggle.text(), "Disable");
+        assert!(
+            app.menu
+                .items()
+                .iter()
+                .any(|item| item.id() == app.retry_restore.id())
+        );
+
+        app.handle_menu(RetryRestore)?;
+        app.refresh_menu()?;
+        assert!(app.session.is_some());
+        assert!(!app.restore_failed);
+        assert!(
+            !app.menu
+                .items()
+                .iter()
+                .any(|item| item.id() == app.retry_restore.id())
+        );
+
+        app.release_session();
+        assert!(app.restore_with(failed_restore).is_err());
+        app.handle_menu(Toggle)?;
+        app.restore()?;
+        assert!(app.session.is_none());
+        assert!(app.settings.activation == Activation::Disabled);
+        assert!(!app.restore_failed);
         Ok(())
     }
 
