@@ -10,7 +10,7 @@ Windows x64 用の ZIP をダウンロードして展開し、`kippa.exe` を起
 
 ## ビルドと起動
 
-Windows で Rust と MSVC ビルドツールを用意し、リポジトリのルートで実行します。
+Windows x64 に最新の安定版 Rust、MSVC ビルドツール、Windows SDK を用意します。Rust は `x86_64-pc-windows-msvc` を使用します。リポジトリのルートで次のコマンドを実行します。
 
 ```powershell
 cargo build --release --locked

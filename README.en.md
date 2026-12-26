@@ -10,7 +10,7 @@ Download and extract the Windows x64 ZIP, then run `kippa.exe`. The release note
 
 ## Build and run
 
-Install Rust and the MSVC build tools on Windows, then run these commands from the repository root.
+On Windows x64, install the latest stable Rust toolchain for `x86_64-pc-windows-msvc`, the MSVC build tools, and a Windows SDK. Run these commands from the repository root.
 
 ```powershell
 cargo build --release --locked
