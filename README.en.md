@@ -6,7 +6,7 @@ kippa is a Windows notification area app that temporarily prevents automatic sle
 
 ## Download
 
-Download and extract the Windows x64 ZIP, then run `kippa.exe`. [Latest release](https://github.com/mujuko/kippa/releases/latest)
+Download and extract the Windows x64 ZIP, then run `kippa.exe`. The release notes list the features and changes included in that download. [Latest release and notes](https://github.com/mujuko/kippa/releases/latest)
 
 ## Build and run
 
@@ -20,6 +20,8 @@ cargo build --release --locked
 Click the monitor icon in the notification area. If the icon is hidden, open the overflow area.
 
 ## Usage
+
+These instructions apply to builds from this branch.
 
 1. Open **Settings** and select **Prevent automatic sleep**, **Keep the display on**, or both. Enable both to keep the PC awake with its screen on.
 2. Under **Duration**, select **30 minutes**, **1 hour**, **2 hours**, or **Indefinitely**.
