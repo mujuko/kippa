@@ -25,7 +25,7 @@ These instructions apply to builds from this branch.
 
 1. Open **Settings** and select **Prevent automatic sleep**, **Keep the display on**, or both. Enable both to keep the PC awake with its screen on.
 2. Under **Duration**, select **30 minutes**, **1 hour**, **2 hours**, or **Indefinitely**.
-3. Select **Enable** or **Disable** to control the power request. When active, the icon turns green and its tooltip shows the selected duration.
+3. Select **Enable** or **Disable** to control the power request. When active, the icon turns green and its tooltip shows the end time for a timed session.
 
 On first launch, both power requests are active indefinitely. On later launches, kippa restores the previous activation state, options, duration, and display language. Timed sessions retain their original end time and start inactive once that time has passed. Selecting a duration while active starts a fresh countdown.
 

@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EndMenu, GetMessageW, KillTimer, MB_ICONERROR, MB_OK, MSG, MessageBoxW,
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostQuitMessage,
     PostThreadMessageW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP, WM_ENDSESSION,
-    WM_NCDESTROY, WM_POWERBROADCAST,
+    WM_NCDESTROY, WM_POWERBROADCAST, WM_TIMECHANGE,
 };
 use windows_sys::w;
 
@@ -197,7 +197,7 @@ impl App {
         ])?;
         let tray = TrayIconBuilder::new()
             .with_icon(tray_icon(false)?)
-            .with_tooltip(language.tooltip(false, settings.period))
+            .with_tooltip(language.tooltip(false, None))
             .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(true)
             .build()?;
@@ -508,20 +508,31 @@ impl App {
             (true, false) => self.settings_menu.remove(&self.save_settings_item)?,
             _ => {}
         }
-        let active = self.session.is_some();
+        // Explorer may not be ready at login. Refresh again after TaskbarCreated.
+        let _ = self.tray.set_tooltip(Some(self.tooltip()));
+        let _ = self.tray.set_icon(Some(tray_icon(self.session.is_some())?));
+        Ok(())
+    }
+
+    fn tooltip(&self) -> String {
         let mut tooltip = if self.restore_failed {
             format!("kippa — {}", self.language.text().restore_failed)
         } else {
-            self.language.tooltip(active, self.settings.period)
+            // Display the wall-clock end time of the running monotonic timer.
+            let expires_at = self
+                .session
+                .as_ref()
+                .and_then(|session| session.deadline)
+                .map(|deadline| {
+                    SystemTime::now() + deadline.saturating_duration_since(Instant::now())
+                });
+            self.language.tooltip(self.session.is_some(), expires_at)
         };
-        if settings_unsaved {
+        if self.saved_settings != Some(self.settings) {
             tooltip.push_str(" · ");
             tooltip.push_str(self.language.text().settings_unsaved);
         }
-        // Explorer may not be ready at login. Refresh again after TaskbarCreated.
-        let _ = self.tray.set_tooltip(Some(tooltip));
-        let _ = self.tray.set_icon(Some(tray_icon(active)?));
-        Ok(())
+        tooltip
     }
 }
 
@@ -684,6 +695,10 @@ unsafe extern "system" fn tray_window(
         WM_NCDESTROY => unsafe {
             RemoveWindowSubclass(hwnd, Some(tray_window), SUBCLASS_ID);
         },
+        WM_TIMECHANGE => unsafe {
+            PostThreadMessageW(GetCurrentThreadId(), REFRESH_TRAY, 0, 0);
+            return 0;
+        },
         message if message as usize == taskbar_created => unsafe {
             PostThreadMessageW(GetCurrentThreadId(), REFRESH_TRAY, 0, 0);
         },
@@ -780,19 +795,14 @@ mod tests {
         assert!(app.periods[two_hours].is_checked());
         assert!(app.english.is_checked());
         assert!(!app.japanese.is_checked());
-        assert_eq!(
-            app.language.tooltip(true, app.settings.period),
-            "kippa — Active (2 hours)"
-        );
+        assert!(app.tooltip().starts_with("kippa — Active (until "));
         assert_eq!(app.session.as_ref().unwrap().deadline, deadline);
 
         app.handle_menu(SetLanguage(Language::Japanese))?;
         app.refresh_menu_labels();
         assert_eq!(app.toggle.text(), "無効にする");
-        assert_eq!(
-            app.language.tooltip(true, app.settings.period),
-            "kippa — 有効（2時間）"
-        );
+        assert!(app.tooltip().starts_with("kippa — 有効（"));
+        assert!(app.tooltip().contains("まで）"));
         assert!(app.japanese.is_checked());
         assert_eq!(app.session.as_ref().unwrap().deadline, deadline);
         Ok(())
