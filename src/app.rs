@@ -794,7 +794,7 @@ mod tests {
             Ok(())
         })?;
         app.refresh_menu_labels();
-        assert_eq!(app.startup.text(), "Start at login");
+        assert_eq!(app.startup.text(), "Register to start at login");
         assert!(!app.update_startup.as_ref().unwrap().is_enabled());
         Ok(())
     }

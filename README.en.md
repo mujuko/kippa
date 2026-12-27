@@ -44,7 +44,9 @@ kippa restores active power requests when you wake the PC with a local action su
 
 Before enabling automatic startup, place `kippa.exe` in a permanent local folder you control.
 
-Enable **Settings → Start at login** to launch kippa in the notification area with your saved settings when you log in to Windows. Start at login is off by default and can be set independently of power requests.
+Enable **Settings → Register to start at login** to add kippa to startup for your Windows account. Registration is off by default and can be set independently of power requests.
+
+The check mark in kippa shows the registration state. To launch it at login, make sure kippa is also enabled under **Windows Settings → Apps → Startup**.
 
 If you move `kippa.exe` or extract an update to another folder, exit kippa and start it from the new location. Select **Settings → Update start-at-login path** to use the new location at your next login.
 
