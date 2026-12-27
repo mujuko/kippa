@@ -2,7 +2,7 @@
 
 [日本語](README.md)
 
-kippa is a Windows notification area app that temporarily prevents automatic sleep or display timeout.
+kippa is a Windows notification area app that prevents automatic sleep or display timeout.
 
 ## Download
 
@@ -24,10 +24,11 @@ Click the monitor icon in the notification area. If the icon is hidden, open the
 These instructions apply to builds from this branch.
 
 1. Open **Settings** and select **Prevent automatic sleep**, **Keep the display on**, or both. Enable both to keep the PC awake with its screen on.
-2. Under **Duration**, select **30 minutes**, **1 hour**, **2 hours**, or **Indefinitely**.
-3. Select **Enable** or **Disable** to control the power request. When active, the icon turns green and its tooltip shows the end time for a timed session.
+2. Select **Enable** or **Disable** to control the power request. The icon turns green when the request is active.
 
-On first launch, both power requests are active indefinitely. On later launches, kippa restores the previous activation state, options, duration, and display language. Timed sessions retain their original end time and start inactive once that time has passed. Selecting a duration while active starts a fresh countdown.
+Both power requests are active on first launch. On later launches, kippa restores the previous activation state, power options, and display language.
+
+If a timed request was active in an older version, kippa starts with the request disabled after an update. Your power options and display language carry over.
 
 kippa initially uses Japanese when the Windows display language is Japanese and English otherwise. Select **日本語** or **English** under **言語 / Language** to change it.
 
@@ -35,9 +36,9 @@ If kippa cannot read the saved settings, it starts inactive. To save your curren
 
 The notification area menu shows **Settings (not saved)** when preferences have not been saved. After resolving a write error, select **Retry saving settings**.
 
-The power request ends when the timer expires, when you select **Disable** or **Exit**, or when you uncheck both options.
+The power request ends when you select **Disable** or **Exit**, or when you uncheck both options.
 
-kippa resumes active, unexpired power requests when you wake the PC with a local action such as pressing the power button, or use the physical console after an unattended wake.
+kippa restores active power requests when you wake the PC with a local action such as pressing the power button, or use the physical console after an unattended wake.
 
 ### Start at login
 

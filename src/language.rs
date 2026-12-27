@@ -1,10 +1,5 @@
-use crate::settings::Period;
-use std::ptr::null;
-use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::System::SystemServices::LANG_JAPANESE;
-use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -30,46 +25,11 @@ impl Language {
         }
     }
 
-    pub fn tooltip(self, active: bool, expires_at: Option<SystemTime>) -> String {
+    pub fn tooltip(self, active: bool) -> String {
         let text = self.text();
-        if !active {
-            return format!("kippa — {}", text.inactive);
-        }
-        if let Some(expires_at) = expires_at {
-            return match (self, local_end_time(expires_at)) {
-                (Self::Japanese, Some(end)) => format!("kippa — {}（{end}まで）", text.active),
-                (Self::English, Some(end)) => format!("kippa — {} (until {end})", text.active),
-                (_, None) => format!("kippa — {}", text.active),
-            };
-        }
-        match self {
-            Self::Japanese => format!("kippa — {}（{}）", text.active, text.unlimited),
-            Self::English => format!("kippa — {} ({})", text.active, text.unlimited),
-        }
+        let state = if active { text.active } else { text.inactive };
+        format!("kippa — {state}")
     }
-}
-
-fn local_end_time(expires_at: SystemTime) -> Option<String> {
-    // FILETIME counts 100 ns intervals from 1601-01-01 UTC.
-    const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
-    let since_epoch = expires_at.duration_since(UNIX_EPOCH).ok()?;
-    let ticks = u64::try_from(since_epoch.as_nanos() / 100).ok()?;
-    let ticks = UNIX_EPOCH_FILETIME.checked_add(ticks)?;
-    let file_time = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    let mut utc = SYSTEMTIME::default();
-    let mut local = SYSTEMTIME::default();
-    if unsafe { FileTimeToSystemTime(&file_time, &mut utc) } == 0
-        || unsafe { SystemTimeToTzSpecificLocalTimeEx(null(), &utc, &mut local) } == 0
-    {
-        return None;
-    }
-    Some(format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
-    ))
 }
 
 pub struct Text {
@@ -82,11 +42,6 @@ pub struct Text {
     pub update_startup: &'static str,
     pub replace_saved_settings: &'static str,
     pub retry_save_settings: &'static str,
-    pub duration: &'static str,
-    half_hour: &'static str,
-    one_hour: &'static str,
-    two_hours: &'static str,
-    unlimited: &'static str,
     pub settings: &'static str,
     pub settings_unsaved: &'static str,
     pub exit: &'static str,
@@ -104,17 +59,6 @@ pub struct Text {
     pub power_reason: &'static str,
 }
 
-impl Text {
-    pub fn period_label(&self, period: Period) -> &'static str {
-        match period {
-            Period::HalfHour => self.half_hour,
-            Period::OneHour => self.one_hour,
-            Period::TwoHours => self.two_hours,
-            Period::Unlimited => self.unlimited,
-        }
-    }
-}
-
 const JAPANESE: Text = Text {
     enable: "有効にする",
     disable: "無効にする",
@@ -125,11 +69,6 @@ const JAPANESE: Text = Text {
     update_startup: "自動起動の登録先を更新",
     replace_saved_settings: "保存済みの設定を上書き",
     retry_save_settings: "設定の保存を再試行",
-    duration: "有効期間",
-    half_hour: "30分間",
-    one_hour: "1時間",
-    two_hours: "2時間",
-    unlimited: "無期限",
     settings: "設定",
     settings_unsaved: "設定（未保存）",
     exit: "終了",
@@ -157,11 +96,6 @@ const ENGLISH: Text = Text {
     update_startup: "Update start-at-login path",
     replace_saved_settings: "Replace saved settings",
     retry_save_settings: "Retry saving settings",
-    duration: "Duration",
-    half_hour: "30 minutes",
-    one_hour: "1 hour",
-    two_hours: "2 hours",
-    unlimited: "Indefinitely",
     settings: "Settings",
     settings_unsaved: "Settings (not saved)",
     exit: "Exit",
@@ -178,29 +112,3 @@ const ENGLISH: Text = Text {
     settings_save_error: "Could not save settings.",
     power_reason: "The user enabled a power request in kippa.",
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn timed_tooltips_display_the_local_expiration_in_both_languages() {
-        let expires_at = UNIX_EPOCH + Duration::from_secs(1_800_000_001);
-        let end = local_end_time(expires_at).expect("Windows should convert the expiration");
-        assert_eq!(end.len(), 19);
-        assert!(end.ends_with(":01"));
-        assert_eq!(
-            Language::English.tooltip(true, Some(expires_at)),
-            format!("kippa — Active (until {end})")
-        );
-        assert_eq!(
-            Language::Japanese.tooltip(true, Some(expires_at)),
-            format!("kippa — 有効（{end}まで）")
-        );
-        assert_eq!(
-            Language::English.tooltip(true, None),
-            "kippa — Active (Indefinitely)"
-        );
-    }
-}

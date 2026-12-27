@@ -1,6 +1,6 @@
 use crate::language::Language;
 use crate::power::{Options, Request};
-use crate::settings::{Activation, Period, Settings};
+use crate::settings::Settings;
 use crate::startup::{self, Registration};
 use std::collections::HashMap;
 use std::error::Error;
@@ -9,7 +9,6 @@ use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::{Instant, SystemTime};
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
@@ -20,26 +19,19 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EndMenu, GetMessageW, KillTimer, MB_ICONERROR, MB_OK, MSG, MessageBoxW,
+    DispatchMessageW, EndMenu, GetMessageW, MB_ICONERROR, MB_OK, MSG, MessageBoxW,
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostQuitMessage,
-    PostThreadMessageW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP, WM_ENDSESSION,
-    WM_NCDESTROY, WM_POWERBROADCAST, WM_TIMECHANGE,
+    PostThreadMessageW, RegisterWindowMessageW, TranslateMessage, WM_APP, WM_ENDSESSION,
+    WM_NCDESTROY, WM_POWERBROADCAST,
 };
 use windows_sys::w;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const MENU_EVENT: u32 = WM_APP;
-const SESSION_TIMER: u32 = WM_APP + 1;
-const POWER_EVENT: u32 = WM_APP + 2;
-const REFRESH_TRAY: u32 = WM_APP + 3;
-const TIMER_ID: usize = 0x4B49;
+const POWER_EVENT: u32 = WM_APP + 1;
+const REFRESH_TRAY: u32 = WM_APP + 2;
 const SUBCLASS_ID: usize = 1;
-
-struct Session {
-    request: Request,
-    deadline: Option<Instant>,
-}
 
 #[derive(Clone, Copy)]
 enum MenuCommand {
@@ -49,7 +41,6 @@ enum MenuCommand {
     SetDisplay,
     SetStartup,
     UpdateStartup,
-    SetPeriod(Period),
     SetLanguage(Language),
     SaveSettings,
     Exit,
@@ -65,7 +56,7 @@ fn bind_command<T: IsMenuItem>(
 }
 
 struct App {
-    session: Option<Session>,
+    request: Option<Request>,
     restore_failed: bool,
     tray: TrayIcon,
     menu: Menu,
@@ -75,8 +66,6 @@ struct App {
     display: CheckMenuItem,
     startup: CheckMenuItem,
     update_startup: Option<MenuItem>,
-    periods: [CheckMenuItem; Period::ALL.len()],
-    period_menu: Submenu,
     settings_menu: Submenu,
     japanese: CheckMenuItem,
     english: CheckMenuItem,
@@ -97,7 +86,7 @@ impl App {
         startup_registration: Option<Registration>,
     ) -> Result<Self> {
         let settings = saved_settings.unwrap_or_else(|| Settings {
-            activation: Activation::Disabled,
+            enabled: false,
             ..Settings::default()
         });
         let language = settings.language.unwrap_or(system_language);
@@ -136,22 +125,6 @@ impl App {
             ),
             MenuCommand::SetStartup,
         );
-        let periods = Period::ALL.map(|period| {
-            bind_command(
-                &mut menu_commands,
-                CheckMenuItem::new(
-                    text.period_label(period),
-                    true,
-                    period == settings.period,
-                    None,
-                ),
-                MenuCommand::SetPeriod(period),
-            )
-        });
-        let period_menu = Submenu::new(text.duration, true);
-        for period in &periods {
-            period_menu.append(period)?;
-        }
         let settings_menu =
             Submenu::with_items(text.settings, true, &[&sleep, &display, &startup])?;
         let update_startup = if startup_registration == Some(Registration::Elsewhere) {
@@ -189,7 +162,6 @@ impl App {
         let menu = Menu::with_items(&[
             &toggle,
             &PredefinedMenuItem::separator(),
-            &period_menu,
             &settings_menu,
             &languages,
             &PredefinedMenuItem::separator(),
@@ -197,12 +169,12 @@ impl App {
         ])?;
         let tray = TrayIconBuilder::new()
             .with_icon(tray_icon(false)?)
-            .with_tooltip(language.tooltip(false, None))
+            .with_tooltip(language.tooltip(false))
             .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(true)
             .build()?;
         Ok(Self {
-            session: None,
+            request: None,
             restore_failed: false,
             tray,
             menu,
@@ -212,8 +184,6 @@ impl App {
             display,
             startup,
             update_startup,
-            periods,
-            period_menu,
             settings_menu,
             settings,
             saved_settings,
@@ -229,20 +199,9 @@ impl App {
     }
 
     fn handle_menu(&mut self, command: MenuCommand) -> Result<()> {
-        let expired = self.expire_if_due();
         match command {
-            // A queued disable can arrive just after expiry.
-            MenuCommand::Toggle if expired => {}
-            MenuCommand::Toggle if self.session.is_some() || self.restore_failed => self.stop(),
-            MenuCommand::Toggle if self.settings.options.any() => {
-                let expires_at = self
-                    .settings
-                    .period
-                    .duration()
-                    .map(|duration| SystemTime::now() + duration);
-                self.start(expires_at)?;
-            }
-            MenuCommand::Toggle => {}
+            MenuCommand::Toggle if self.request.is_some() || self.restore_failed => self.stop(),
+            MenuCommand::Toggle => self.start()?,
             MenuCommand::RetryRestore if self.restore_failed => self.restore()?,
             MenuCommand::RetryRestore => {}
             MenuCommand::SetSleep => self.set_options(Options {
@@ -262,7 +221,6 @@ impl App {
             }
             MenuCommand::SetStartup | MenuCommand::UpdateStartup => {}
             MenuCommand::SetLanguage(language) => self.set_language(language)?,
-            MenuCommand::SetPeriod(period) => self.set_period(period)?,
             MenuCommand::SaveSettings => self.save_changed_settings(true),
             MenuCommand::Exit => unsafe { PostQuitMessage(0) },
         }
@@ -273,60 +231,40 @@ impl App {
         self.restore_with(Self::start)
     }
 
-    fn restore_with(
-        &mut self,
-        start: impl FnOnce(&mut Self, Option<SystemTime>) -> io::Result<()>,
-    ) -> io::Result<()> {
-        if let Activation::Enabled { expires_at } = self.settings.activation {
-            let result = start(self, expires_at);
+    fn restore_with(&mut self, start: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<()> {
+        if self.settings.enabled {
+            let result = start(self);
             self.restore_failed = result.is_err();
             return result;
         }
         Ok(())
     }
 
-    fn start(&mut self, expires_at: Option<SystemTime>) -> io::Result<()> {
+    fn start(&mut self) -> io::Result<()> {
         if !self.settings.options.any() {
             self.stop();
             return Ok(());
         }
-        let deadline = if let Some(expires_at) = expires_at {
-            let remaining = expires_at
-                .duration_since(SystemTime::now())
-                .unwrap_or_default();
-            if remaining.is_zero() {
-                self.stop();
-                return Ok(());
-            }
-            let duration = self.settings.period.duration().unwrap_or(remaining);
-            Some(Instant::now() + remaining.min(duration))
-        } else {
-            None
-        };
-        let request = Request::new(self.settings.options, self.language.text().power_reason)?;
-        arm_timer(self.tray.window_handle(), deadline)?;
-        self.session = Some(Session { request, deadline });
-        self.settings.activation = Activation::Enabled { expires_at };
+        self.request = Some(Request::new(
+            self.settings.options,
+            self.language.text().power_reason,
+        )?);
+        self.settings.enabled = true;
         Ok(())
     }
 
     fn stop(&mut self) {
-        self.release_session();
+        self.request = None;
         self.restore_failed = false;
-        self.settings.activation = Activation::Disabled;
-    }
-
-    fn release_session(&mut self) {
-        self.session = None;
-        unsafe { KillTimer(self.tray.window_handle(), TIMER_ID) };
+        self.settings.enabled = false;
     }
 
     fn on_power_event(&mut self, event: u32) -> io::Result<()> {
         match event {
             // Automatic wake can be unattended. Wait for Windows to report user activity.
-            PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC => self.release_session(),
+            PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC => self.request = None,
             PBT_APMRESUMESUSPEND => {
-                self.release_session();
+                self.request = None;
                 self.restore()?;
             }
             _ => {}
@@ -334,28 +272,12 @@ impl App {
         Ok(())
     }
 
-    fn set_period(&mut self, period: Period) -> io::Result<()> {
-        if let Activation::Enabled { .. } = self.settings.activation {
-            let duration = period.duration();
-            if let Some(session) = &mut self.session {
-                let deadline = duration.map(|duration| Instant::now() + duration);
-                arm_timer(self.tray.window_handle(), deadline)?;
-                session.deadline = deadline;
-            }
-            self.settings.activation = Activation::Enabled {
-                expires_at: duration.map(|duration| SystemTime::now() + duration),
-            };
-        }
-        self.settings.period = period;
-        Ok(())
-    }
-
     fn set_options(&mut self, options: Options) -> Result<()> {
         if !options.any() {
             self.stop();
-        } else if let Some(session) = &mut self.session {
+        } else if let Some(request) = &mut self.request {
             // Acquire the new requests before releasing the previous ones.
-            session.request = Request::new(options, self.language.text().power_reason)?;
+            *request = Request::new(options, self.language.text().power_reason)?;
         }
         self.settings.options = options;
         Ok(())
@@ -363,9 +285,8 @@ impl App {
 
     fn set_language(&mut self, language: Language) -> io::Result<()> {
         if language != self.language {
-            if let Some(session) = &mut self.session {
-                session.request =
-                    Request::new(self.settings.options, language.text().power_reason)?;
+            if let Some(request) = &mut self.request {
+                *request = Request::new(self.settings.options, language.text().power_reason)?;
             }
             self.language = language;
         }
@@ -385,15 +306,6 @@ impl App {
             Registration::Disabled
         });
         Ok(())
-    }
-
-    fn expire_if_due(&mut self) -> bool {
-        let deadline = self.session.as_ref().and_then(|session| session.deadline);
-        if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
-            self.stop();
-            return true;
-        }
-        false
     }
 
     fn persist_settings(
@@ -421,22 +333,10 @@ impl App {
         }
     }
 
-    fn on_timer(&mut self) -> io::Result<()> {
-        self.expire_if_due();
-        if let Some(deadline) = self.session.as_ref().and_then(|session| session.deadline) {
-            // A queued timer message from a previous period may arrive after rearming.
-            if let Err(error) = arm_timer(self.tray.window_handle(), Some(deadline)) {
-                self.stop();
-                return Err(error);
-            }
-        }
-        Ok(())
-    }
-
     fn refresh_menu_labels(&self) {
         let text = self.language.text();
         self.toggle
-            .set_text(if self.session.is_some() || self.restore_failed {
+            .set_text(if self.request.is_some() || self.restore_failed {
                 text.disable
             } else {
                 text.enable
@@ -454,7 +354,6 @@ impl App {
             item.set_text(text.update_startup);
             item.set_enabled(startup_elsewhere);
         }
-        self.period_menu.set_text(text.duration);
         let settings_unsaved = self.saved_settings != Some(self.settings);
         self.settings_menu.set_text(if settings_unsaved {
             text.settings_unsaved
@@ -476,10 +375,6 @@ impl App {
                 text.retry_save_settings
             });
         self.save_settings_item.set_enabled(settings_unsaved);
-        for (period, item) in Period::ALL.into_iter().zip(&self.periods) {
-            item.set_text(text.period_label(period));
-            item.set_checked(period == self.settings.period);
-        }
         self.japanese
             .set_checked(self.language == Language::Japanese);
         self.english.set_checked(self.language == Language::English);
@@ -510,7 +405,7 @@ impl App {
         }
         // Explorer may not be ready at login. Refresh again after TaskbarCreated.
         let _ = self.tray.set_tooltip(Some(self.tooltip()));
-        let _ = self.tray.set_icon(Some(tray_icon(self.session.is_some())?));
+        let _ = self.tray.set_icon(Some(tray_icon(self.request.is_some())?));
         Ok(())
     }
 
@@ -518,15 +413,7 @@ impl App {
         let mut tooltip = if self.restore_failed {
             format!("kippa — {}", self.language.text().restore_failed)
         } else {
-            // Display the wall-clock end time of the running monotonic timer.
-            let expires_at = self
-                .session
-                .as_ref()
-                .and_then(|session| session.deadline)
-                .map(|deadline| {
-                    SystemTime::now() + deadline.saturating_duration_since(Instant::now())
-                });
-            self.language.tooltip(self.session.is_some(), expires_at)
+            self.language.tooltip(self.request.is_some())
         };
         if self.saved_settings != Some(self.settings) {
             tooltip.push_str(" · ");
@@ -609,9 +496,6 @@ pub fn run(language: &mut Language) -> Result<()> {
                 };
                 (app.handle_menu(command), error_message)
             }
-            SESSION_TIMER if msg.hwnd.is_null() => {
-                (app.on_timer().map_err(Into::into), text.power_update_error)
-            }
             POWER_EVENT if msg.hwnd.is_null() => (
                 app.on_power_event(msg.wParam as u32).map_err(Into::into),
                 text.power_update_error,
@@ -648,28 +532,6 @@ fn single_instance() -> io::Result<Option<OwnedHandle>> {
     Ok((!already_running).then_some(handle))
 }
 
-fn arm_timer(hwnd: HWND, deadline: Option<Instant>) -> io::Result<()> {
-    if let Some(deadline) = deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let millis = remaining.as_millis().max(1) as u32;
-        if unsafe { SetTimer(hwnd, TIMER_ID, millis, Some(session_timer)) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-    } else {
-        unsafe { KillTimer(hwnd, TIMER_ID) };
-    }
-    Ok(())
-}
-
-unsafe extern "system" fn session_timer(hwnd: HWND, _: u32, timer: usize, _: u32) {
-    unsafe {
-        KillTimer(hwnd, timer);
-        PostThreadMessageW(GetCurrentThreadId(), SESSION_TIMER, 0, 0);
-        // Return to the main loop even when the tray menu is open.
-        EndMenu();
-    }
-}
-
 unsafe extern "system" fn tray_window(
     hwnd: HWND,
     message: u32,
@@ -694,10 +556,6 @@ unsafe extern "system" fn tray_window(
         },
         WM_NCDESTROY => unsafe {
             RemoveWindowSubclass(hwnd, Some(tray_window), SUBCLASS_ID);
-        },
-        WM_TIMECHANGE => unsafe {
-            PostThreadMessageW(GetCurrentThreadId(), REFRESH_TRAY, 0, 0);
-            return 0;
         },
         message if message as usize == taskbar_created => unsafe {
             PostThreadMessageW(GetCurrentThreadId(), REFRESH_TRAY, 0, 0);
@@ -747,7 +605,7 @@ pub fn show_error(message: &str) {
 
 fn report_error(message: &str, error: impl std::fmt::Display) {
     let message = format!("{message}\n{error}");
-    // Keep the tray's message loop and session timer running while the dialog is open.
+    // Keep the tray's message loop responsive while the dialog is open.
     std::thread::spawn(move || show_error(&message));
 }
 
@@ -767,52 +625,40 @@ fn report_settings_save_error(message: &str, error: io::Error) {
 mod tests {
     use super::*;
     use MenuCommand::*;
-    use std::time::{Duration, UNIX_EPOCH};
     use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW, SendMessageW};
     const STARTUP_OFF: Option<Registration> = Some(Registration::Disabled);
 
     #[test]
-    fn changing_language_translates_the_menu_and_preserves_the_active_period() -> Result<()> {
+    fn changing_language_translates_the_menu_and_keeps_the_request_active() -> Result<()> {
         let settings = Settings {
-            activation: Activation::Disabled,
+            enabled: false,
             ..Settings::default()
         };
         let mut app = App::new(Some(settings), Language::Japanese, STARTUP_OFF)?;
         assert_eq!(app.toggle.text(), "有効にする");
-        app.handle_menu(SetPeriod(Period::TwoHours))?;
         app.handle_menu(Toggle)?;
-        let deadline = app.session.as_ref().unwrap().deadline;
 
         app.handle_menu(SetLanguage(Language::English))?;
         app.refresh_menu_labels();
         assert_eq!(app.toggle.text(), "Disable");
-        assert_eq!(app.period_menu.text(), "Duration");
-        let two_hours = Period::ALL
-            .into_iter()
-            .position(|period| period == Period::TwoHours)
-            .unwrap();
-        assert_eq!(app.periods[two_hours].text(), "2 hours");
-        assert!(app.periods[two_hours].is_checked());
         assert!(app.english.is_checked());
         assert!(!app.japanese.is_checked());
-        assert!(app.tooltip().starts_with("kippa — Active (until "));
-        assert_eq!(app.session.as_ref().unwrap().deadline, deadline);
+        assert!(app.tooltip().starts_with("kippa — Active"));
+        assert!(app.request.is_some());
 
         app.handle_menu(SetLanguage(Language::Japanese))?;
         app.refresh_menu_labels();
         assert_eq!(app.toggle.text(), "無効にする");
-        assert!(app.tooltip().starts_with("kippa — 有効（"));
-        assert!(app.tooltip().contains("まで）"));
+        assert!(app.tooltip().starts_with("kippa — 有効"));
         assert!(app.japanese.is_checked());
-        assert_eq!(app.session.as_ref().unwrap().deadline, deadline);
+        assert!(app.request.is_some());
         Ok(())
     }
 
     #[test]
-    fn native_timer_ends_the_session_after_changing_its_period() -> Result<()> {
+    fn turning_off_both_options_releases_the_request_and_disables_restoration() -> Result<()> {
         let settings = Settings {
-            activation: Activation::Disabled,
-            period: Period::HalfHour,
+            enabled: false,
             options: Options {
                 sleep: true,
                 display: false,
@@ -820,73 +666,29 @@ mod tests {
             ..Settings::default()
         };
         let mut app = App::new(Some(settings), Language::Japanese, STARTUP_OFF)?;
-        assert!(app.session.is_none());
+        assert!(app.request.is_none());
         app.handle_menu(Toggle)?;
-        assert!(app.session.as_ref().unwrap().deadline.is_some());
-
-        app.handle_menu(SetPeriod(Period::Unlimited))?;
-        app.on_timer()?;
-        assert!(app.session.as_ref().unwrap().deadline.is_none());
+        assert!(app.request.is_some());
 
         app.display.set_checked(true);
         app.handle_menu(SetDisplay)?;
         app.sleep.set_checked(false);
         app.handle_menu(SetSleep)?;
-        assert!(app.session.is_some());
-
-        app.handle_menu(SetPeriod(Period::OneHour))?;
-        assert!(app.settings.period == Period::OneHour);
-        assert!(app.session.as_ref().unwrap().deadline.is_some());
-        app.start(Some(SystemTime::now() + Duration::from_millis(250)))?;
-        assert!(app.session.is_some());
-
-        let limit = Instant::now() + Duration::from_secs(3);
-        while app.session.is_some() && Instant::now() < limit {
-            let mut message = MSG::default();
-            if unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) } == 0 {
-                std::thread::sleep(Duration::from_millis(5));
-            } else if message.message == SESSION_TIMER && message.hwnd.is_null() {
-                app.on_timer()?;
-            } else {
-                unsafe { DispatchMessageW(&message) };
-            }
-        }
-        assert!(
-            app.session.is_none(),
-            "the timer did not release the request"
-        );
-        assert!(app.settings.activation == Activation::Disabled);
+        assert!(app.request.is_some());
+        app.display.set_checked(false);
+        app.handle_menu(SetDisplay)?;
+        assert!(app.request.is_none());
+        assert!(!app.settings.enabled);
         Ok(())
     }
 
     #[test]
-    fn startup_activates_defaults_and_restores_only_unexpired_sessions() -> Result<()> {
+    fn startup_activates_default_power_requests() -> Result<()> {
         let mut app = App::new(Some(Settings::default()), Language::Japanese, STARTUP_OFF)?;
         app.restore()?;
         assert!(app.settings.options.sleep && app.settings.options.display);
-        assert!(app.session.as_ref().unwrap().deadline.is_none());
-
-        app.settings.period = Period::HalfHour;
-        let expires_at = SystemTime::now() + Duration::from_secs(30);
-        app.settings.activation = Activation::Enabled {
-            expires_at: Some(expires_at),
-        };
-        app.restore()?;
-        let remaining = app.session.as_ref().unwrap().deadline.unwrap() - Instant::now();
-        assert!(remaining <= Duration::from_secs(30));
-        assert!(
-            app.settings.activation
-                == Activation::Enabled {
-                    expires_at: Some(expires_at)
-                }
-        );
-
-        app.settings.activation = Activation::Enabled {
-            expires_at: Some(UNIX_EPOCH),
-        };
-        app.restore()?;
-        assert!(app.session.is_none());
-        assert!(app.settings.activation == Activation::Disabled);
+        assert!(app.request.is_some());
+        assert!(app.settings.enabled);
         Ok(())
     }
 
@@ -894,10 +696,11 @@ mod tests {
     fn unreadable_settings_start_inactive_and_require_explicit_replacement() -> Result<()> {
         let mut app = App::new(None, Language::English, STARTUP_OFF)?;
         app.restore()?;
-        assert!(app.session.is_none());
-        assert!(app.settings.activation == Activation::Disabled);
+        assert!(app.request.is_none());
+        assert!(!app.settings.enabled);
 
-        app.handle_menu(SetPeriod(Period::OneHour))?;
+        app.display.set_checked(false);
+        app.handle_menu(SetDisplay)?;
         app.persist_settings(false, |_| panic!("unreadable settings must be preserved"))?;
         app.refresh_menu()?;
         assert_eq!(app.settings_menu.text(), "Settings (not saved)");
@@ -924,11 +727,12 @@ mod tests {
     #[test]
     fn failed_setting_save_is_visible_and_retries_only_on_request() -> Result<()> {
         let settings = Settings {
-            activation: Activation::Disabled,
+            enabled: false,
             ..Settings::default()
         };
         let mut app = App::new(Some(settings), Language::English, STARTUP_OFF)?;
-        app.handle_menu(SetPeriod(Period::OneHour))?;
+        app.display.set_checked(false);
+        app.handle_menu(SetDisplay)?;
 
         let write_error =
             app.persist_settings(false, |_| Err(io::ErrorKind::PermissionDenied.into()));
@@ -943,7 +747,7 @@ mod tests {
             panic!("automatic events must not repeat the failed write")
         })?;
         app.persist_settings(true, |settings| {
-            assert!(settings.period == Period::OneHour);
+            assert!(!settings.options.display);
             Ok(())
         })?;
         app.refresh_menu()?;
@@ -956,7 +760,7 @@ mod tests {
     fn unavailable_login_registration_only_disables_the_startup_item() -> Result<()> {
         let mut app = App::new(Some(Settings::default()), Language::English, None)?;
         app.restore()?;
-        assert!(app.session.is_some());
+        assert!(app.request.is_some());
         assert!(!app.startup.is_enabled());
         app.refresh_menu()?;
         assert!(!app.save_settings_item.is_enabled());
@@ -996,38 +800,13 @@ mod tests {
     }
 
     #[test]
-    fn changing_period_preserves_valid_activation_when_the_session_is_unavailable() -> Result<()> {
-        let mut app = App::new(Some(Settings::default()), Language::Japanese, STARTUP_OFF)?;
-        // A failed restoration can leave the saved activation enabled without a session.
-        assert!(app.session.is_none());
-
-        let before = SystemTime::now();
-        app.handle_menu(SetPeriod(Period::HalfHour))?;
-        assert!(app.settings.period == Period::HalfHour);
-        let Activation::Enabled {
-            expires_at: Some(expires_at),
-        } = app.settings.activation
-        else {
-            panic!("a pending timed activation must have an expiration");
-        };
-        assert!(expires_at >= before + Duration::from_secs(30 * 60));
-        assert!(expires_at <= SystemTime::now() + Duration::from_secs(30 * 60));
-
-        app.handle_menu(SetPeriod(Period::Unlimited))?;
-        assert!(app.settings.period == Period::Unlimited);
-        assert!(app.settings.activation == Activation::Enabled { expires_at: None });
-        assert!(app.session.is_none());
-        Ok(())
-    }
-
-    #[test]
     fn failed_power_restore_can_be_retried_or_explicitly_disabled() -> Result<()> {
         let mut app = App::new(Some(Settings::default()), Language::English, STARTUP_OFF)?;
-        let failed_restore = |_: &mut App, _| Err(io::ErrorKind::PermissionDenied.into());
+        let failed_restore = |_: &mut App| Err(io::ErrorKind::PermissionDenied.into());
         assert!(app.restore_with(failed_restore).is_err());
         app.refresh_menu()?;
         assert!(app.restore_failed);
-        assert!(app.session.is_none());
+        assert!(app.request.is_none());
         assert_eq!(app.toggle.text(), "Disable");
         assert!(
             app.menu
@@ -1038,7 +817,7 @@ mod tests {
 
         app.handle_menu(RetryRestore)?;
         app.refresh_menu()?;
-        assert!(app.session.is_some());
+        assert!(app.request.is_some());
         assert!(!app.restore_failed);
         assert!(
             !app.menu
@@ -1047,18 +826,18 @@ mod tests {
                 .any(|item| item.id() == app.retry_restore.id())
         );
 
-        app.release_session();
+        app.on_power_event(PBT_APMSUSPEND)?;
         assert!(app.restore_with(failed_restore).is_err());
         app.handle_menu(Toggle)?;
         app.restore()?;
-        assert!(app.session.is_none());
-        assert!(app.settings.activation == Activation::Disabled);
+        assert!(app.request.is_none());
+        assert!(!app.settings.enabled);
         assert!(!app.restore_failed);
         Ok(())
     }
 
     #[test]
-    fn power_events_restore_only_active_unexpired_sessions() -> Result<()> {
+    fn power_events_restore_enabled_requests_after_user_activity() -> Result<()> {
         let mut app = App::new(Some(Settings::default()), Language::Japanese, STARTUP_OFF)?;
         app.restore()?;
 
@@ -1097,43 +876,20 @@ mod tests {
         };
 
         send_power_event(&mut app, PBT_APMSUSPEND)?;
-        assert!(app.session.is_none());
-        assert!(app.settings.activation == Activation::Enabled { expires_at: None });
+        assert!(app.request.is_none());
+        assert!(app.settings.enabled);
         send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
-        assert!(app.session.is_none());
-        assert!(app.settings.activation == Activation::Enabled { expires_at: None });
+        assert!(app.request.is_none());
+        assert!(app.settings.enabled);
         send_power_event(&mut app, PBT_APMRESUMESUSPEND)?;
-        assert!(app.session.as_ref().unwrap().deadline.is_none());
+        assert!(app.request.is_some());
 
-        app.handle_menu(SetPeriod(Period::HalfHour))?;
-        let expires_at = SystemTime::now() + Duration::from_secs(30);
-        app.start(Some(expires_at))?;
+        app.handle_menu(Toggle)?;
         send_power_event(&mut app, PBT_APMSUSPEND)?;
         send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
         send_power_event(&mut app, PBT_APMRESUMESUSPEND)?;
-        let deadline = app.session.as_ref().unwrap().deadline.unwrap();
-        assert!(deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(30));
-        assert!(
-            app.settings.activation
-                == Activation::Enabled {
-                    expires_at: Some(expires_at)
-                }
-        );
-
-        send_power_event(&mut app, PBT_APMSUSPEND)?;
-        app.settings.activation = Activation::Enabled {
-            expires_at: Some(UNIX_EPOCH),
-        };
-        send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
-        send_power_event(&mut app, PBT_APMRESUMESUSPEND)?;
-        assert!(app.session.is_none());
-        assert!(app.settings.activation == Activation::Disabled);
-
-        send_power_event(&mut app, PBT_APMSUSPEND)?;
-        send_power_event(&mut app, PBT_APMRESUMEAUTOMATIC)?;
-        send_power_event(&mut app, PBT_APMRESUMESUSPEND)?;
-        assert!(app.session.is_none());
-        assert!(app.settings.activation == Activation::Disabled);
+        assert!(app.request.is_none());
+        assert!(!app.settings.enabled);
         Ok(())
     }
 }
