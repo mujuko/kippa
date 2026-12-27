@@ -1,5 +1,5 @@
 use crate::language::Language;
-use crate::power::{Options, Request};
+use crate::power::{Options, Request, SuspendResumeNotifications};
 use crate::settings::Settings;
 use crate::startup::{self, Registration};
 use std::collections::HashMap;
@@ -456,6 +456,14 @@ pub fn run(language: &mut Language) -> Result<()> {
     {
         return Err(language.text().event_registration_error.into());
     }
+    // Request suspend/resume delivery on systems that require explicit registration.
+    let _suspend_resume = match SuspendResumeNotifications::register(app.tray.window_handle()) {
+        Ok(registration) => Some(registration),
+        Err(error) => {
+            report_error(language.text().event_registration_error, error);
+            None
+        }
+    };
     let ui_thread = unsafe { GetCurrentThreadId() };
     let (send, receive) = mpsc::channel::<MenuEvent>();
     MenuEvent::set_event_handler(Some(Arc::new(move |event| {
@@ -842,6 +850,7 @@ mod tests {
         app.restore()?;
 
         let hwnd = app.tray.window_handle();
+        let _registration = SuspendResumeNotifications::register(hwnd)?;
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         assert_ne!(taskbar_created, 0);
         assert_ne!(

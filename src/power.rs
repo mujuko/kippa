@@ -1,14 +1,35 @@
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::{HWND, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Power::{
-    POWER_REQUEST_TYPE, PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired,
-    PowerRequestSystemRequired, PowerSetRequest,
+    HPOWERNOTIFY, POWER_REQUEST_TYPE, PowerClearRequest, PowerCreateRequest,
+    PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest,
+    RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
 };
 use windows_sys::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
 use windows_sys::Win32::System::Threading::{
     POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE;
+
+pub struct SuspendResumeNotifications(HPOWERNOTIFY);
+
+impl SuspendResumeNotifications {
+    pub fn register(hwnd: HWND) -> io::Result<Self> {
+        let handle =
+            unsafe { RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE) };
+        if handle == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(handle))
+    }
+}
+
+impl Drop for SuspendResumeNotifications {
+    fn drop(&mut self) {
+        unsafe { UnregisterSuspendResumeNotification(self.0) };
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Options {

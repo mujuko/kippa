@@ -38,7 +38,7 @@ The notification area menu shows **Settings (not saved)** when preferences have 
 
 The power request ends when you select **Disable** or **Exit**, or when you uncheck both options.
 
-kippa restores active power requests when you wake the PC with a local action such as pressing the power button, or use the physical console after an unattended wake.
+kippa restores active requests on user resume notifications after traditional sleep (S3) or hibernation (S4), such as when you wake the PC with the power button or use its physical console after an unattended wake.
 
 ### Start at login
 
