@@ -36,7 +36,7 @@ If kippa cannot read the saved settings, it starts inactive. To save your curren
 
 The notification area menu shows **Settings (not saved)** when preferences have not been saved. After resolving a write error, select **Retry saving settings**.
 
-The power request ends when you select **Disable** or **Exit**, or when you uncheck both options.
+Select **Disable** or uncheck both power options to release the request and save the disabled state. **Exit** releases the current request and closes kippa.
 
 kippa restores active requests on user resume notifications after traditional sleep (S3) or hibernation (S4), such as when you wake the PC with the power button or use its physical console after an unattended wake.
 
@@ -48,7 +48,7 @@ Enable **Settings → Register to start at login** to add kippa to startup for y
 
 The check mark in kippa shows the registration state. To launch it at login, make sure kippa is also enabled under **Windows Settings → Apps → Startup**.
 
-If you move `kippa.exe` or extract an update to another folder, exit kippa and start it from the new location. Select **Settings → Update start-at-login path** to use the new location at your next login.
+If you move `kippa.exe` or extract an update to another folder, exit kippa and start it from the new location. Select **Settings → Update start-at-login path** to register the new location.
 
 ## Windows power management
 
